@@ -10,9 +10,12 @@
 mod assets;
 mod ajustes;
 mod enemy;
+mod eventos;
+mod fondo;
 mod game;
 mod physics;
 mod player;
+mod transicion;
 
 use ggez::conf::{WindowMode, WindowSetup};
 use ggez::{event, ContextBuilder, GameResult};

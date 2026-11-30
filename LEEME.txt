@@ -3,3 +3,4 @@ La carpeta 'assets' debe quedar junto al .exe.
 
 Controles: A/D o flechas = mover, Espacio = saltar (doble salto), Shift = dash, S = agacharse, Esc = pausa, F11 = pantalla completa.
 En el menú principal o en pausa, elige AJUSTES para configurar la resolución, el volumen de interfaz y música, los gráficos y el tamaño de la UI. Los cambios se guardan automáticamente.
+Los niveles ahora tienen fondos orgánicos con parallax, flashbacks visuales y una transición de cámara entre escenarios; la calidad gráfica regula su detalle.

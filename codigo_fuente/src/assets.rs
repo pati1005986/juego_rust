@@ -36,6 +36,7 @@ pub struct Recursos {
     fuente: Option<&'static str>,
     pub fondo_menu: Option<Image>,
     pub fondo_menu_victoria: Option<Image>,
+    pub imagenes_evento: HashMap<u32, Image>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
     musica_baile: Option<Source>,
     audio_disponible: bool,
@@ -48,6 +49,13 @@ impl Recursos {
         let fuente = cargar_fuente(ctx);
         let fondo_menu = cargar_imagen(ctx, rutas::FONDO_MENU);
         let fondo_menu_victoria = cargar_imagen(ctx, rutas::FONDO_MENU_VICTORIA);
+        let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 18, 20, 21, 22, 23, 24, 25, 26]
+            .into_iter()
+            .filter_map(|id| {
+                let ruta = format!("/sprites/image{id}.gif");
+                cargar_imagen(ctx, &ruta).map(|imagen| (id, imagen))
+            })
+            .collect();
 
         // Semilla fija: el "ruido" de los efectos suena igual en cada partida.
         let mut rng = StdRng::seed_from_u64(0x5A71);
@@ -89,6 +97,7 @@ impl Recursos {
             fuente,
             fondo_menu,
             fondo_menu_victoria,
+            imagenes_evento,
             efectos,
             musica_baile,
             audio_disponible,
@@ -104,6 +113,10 @@ impl Recursos {
             fragmento = fragmento.font(nombre);
         }
         Text::new(fragmento)
+    }
+
+    pub fn imagen_evento(&self, id: u32) -> Option<&Image> {
+        self.imagenes_evento.get(&id)
     }
 
     /// Reproduce un efecto sin bloquear (varios pueden sonar a la vez).
