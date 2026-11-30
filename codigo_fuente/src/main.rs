@@ -8,6 +8,7 @@
 //! * `--semilla S` semilla fija: los niveles generados son reproducibles.
 
 mod assets;
+mod ajustes;
 mod enemy;
 mod game;
 mod physics;

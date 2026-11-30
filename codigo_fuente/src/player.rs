@@ -1114,7 +1114,7 @@ impl Jugador {
         if self.negativo {
             base = invertir(base);
         }
-        (base, tono(base, 0.68), tono(base, 1.2), tono(base, 0.25))
+        (base, tono(base, 0.62), tono(base, 1.45), tono(base, 0.16))
     }
 
     /// Rastro del dash y polvo: van en el lote de mallas del mundo.
@@ -1173,120 +1173,417 @@ impl Jugador {
     }
 
     fn construir_cuerpo(&self, malla: &mut MeshBuilder, gris: f32) -> GameResult {
-        let (base, oscuro, claro, contorno) = self.paleta(gris);
-        let b = self.balanceo;
-        let bob = self.bob;
+        let (color, _, _, contorno) = self.paleta(gris);
+        let energia = if self.euforico {
+            1.10 + 0.05 * ((self.reloj_ms / 90.0) as i32 % 3) as f32
+        } else {
+            1.0
+        };
+        let base = tono(color, energia);
+        let claro = tono(color, 1.45 * energia);
+        let brillo = tono(color, 1.75 * energia);
+        let oscuro = tono(color, 0.62);
+        let muy_oscuro = tono(color, 0.35);
+
+        let balanceo = self.balanceo as i32 as f32;
+        let bob = self.bob as i32 as f32;
+        let bob_cabeza = self.bob_cabeza as i32 as f32;
+        let inclinacion = self.inclinacion.round();
         let aire = self.pose_aire;
-
-        // Piernas: zancada alterna; en el aire se recogen.
-        let levante_izq = (b * 0.4).max(0.0) + aire * 4.0;
-        let levante_der = (-b * 0.4).max(0.0) + aire * 4.0;
-        bloque(malla, -11.0 + b * 0.5, 19.0 - levante_izq, 9.0, 16.0, oscuro, contorno)?;
-        bloque(malla, 2.0 - b * 0.5, 19.0 - levante_der, 9.0, 16.0, base, contorno)?;
-
-        // Brazo trasero, torso, brazo delantero.
-        let brazos = if self.euforico { (self.reloj_ms * 0.03).sin() * 6.0 } else { 0.0 };
-        bloque(malla, -18.0, -4.0 + bob - b * 0.4 + brazos, 6.0, 18.0, oscuro, contorno)?;
-        bloque(malla, -12.0, -8.0 + bob, 24.0, 28.0, base, contorno)?;
-        malla.rectangle(DrawMode::fill(), graphics::Rect::new(-12.0, 12.0 + bob, 24.0, 8.0), oscuro)?;
-        malla.rectangle(DrawMode::fill(), graphics::Rect::new(-8.0, -6.0 + bob, 6.0, 10.0), claro)?;
-        bloque(malla, 12.0, -4.0 + bob + b * 0.4 - brazos, 6.0, 18.0, base, contorno)?;
-
-        // Cabeza con retraso (follow-through) y rebote propio.
-        let cabeza_x = -15.0 - self.cabeza_retraso * 0.5;
-        let cabeza_y = -35.0 + self.bob_cabeza;
-        bloque(malla, cabeza_x, cabeza_y, 30.0, 27.0, base, contorno)?;
-        malla.rectangle(DrawMode::fill(), graphics::Rect::new(cabeza_x + 3.0, cabeza_y + 3.0, 8.0, 6.0), claro)?;
-        // Pelo: tres mechones; disparados en euforia.
-        let altura_pelo = if self.euforico { 9.0 } else { 4.0 };
-        for i in 0..3 {
-            let px = cabeza_x + 6.0 + i as f32 * 8.0;
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(px, cabeza_y - altura_pelo, 5.0, altura_pelo + 1.0),
-                oscuro,
+        let agachado = self.agachado_animacion;
+        let alto_torso = pixel_redondeado(26.0 + (18.0 - 26.0) * agachado);
+        let alto_pierna = pixel_redondeado(24.0 + (12.0 - 24.0) * agachado);
+        let base_y = Self::MEDIO_ALTO - bob;
+        let paso = self.tiempo_animacion.sin();
+        let mut elevar_izq = paso.max(0.0) * self.amplitud_paso * 8.0;
+        let mut elevar_der = (-paso).max(0.0) * self.amplitud_paso * 8.0;
+        let mut desfase_pierna = (balanceo as i32 / 2) as f32;
+        let impulso = (-self.vel_y / 10.0).clamp(-1.0, 1.0);
+        if aire > 0.05 {
+            elevar_izq = aire * (4.5 + 2.5 * impulso);
+            elevar_der = elevar_izq;
+            desfase_pierna = (aire * (3.5 - 1.5 * impulso)) as i32 as f32;
+        } else {
+            if self.escala_y < 0.93 && !self.muriendo {
+                desfase_pierna += 4.0;
+            }
+            if self.derrapando {
+                desfase_pierna += 4.0;
+            }
+        }
+        let retroceso = if self.dash_restante > 0 {
+            -(self.dash_direccion as f32) * 4.0
+        } else {
+            0.0
+        };
+        let pierna_y = base_y - alto_pierna;
+        let punta = if self.direccion > 0 { -1.0 } else { -3.0 };
+        for (lado, elevar) in [(-1.0_f32, elevar_izq), (1.0, elevar_der)] {
+            let alto = pixel_redondeado((alto_pierna - elevar).max(4.0));
+            let mut x = if lado < 0.0 {
+                -12.0 - desfase_pierna
+            } else {
+                3.0 + desfase_pierna
+            };
+            x += retroceso;
+            if elevar > 3.0 && aire <= 0.05 {
+                x += self.direccion as f32 * 4.0;
+            }
+            bloque(malla, x, pierna_y, 9.0, alto, oscuro, contorno)?;
+            bloque(
+                malla,
+                x + punta,
+                pierna_y + alto - 4.0,
+                13.0,
+                4.0,
+                muy_oscuro,
+                contorno,
             )?;
         }
 
-        self.construir_cara(malla, cabeza_x, cabeza_y, base, contorno)
+        let torso_x = inclinacion;
+        let torso_y = base_y - alto_pierna - alto_torso;
+        bloque(
+            malla,
+            torso_x - 14.0,
+            torso_y,
+            28.0,
+            alto_torso,
+            base,
+            contorno,
+        )?;
+        let sombra_x = if self.direccion > 0 {
+            torso_x + 10.0
+        } else {
+            torso_x - 14.0
+        };
+        bloque_simple(malla, sombra_x, torso_y, 4.0, alto_torso, oscuro)?;
+        bloque_simple(
+            malla,
+            torso_x - 14.0,
+            torso_y + alto_torso - 4.0,
+            28.0,
+            4.0,
+            muy_oscuro,
+        )?;
+        bloque_simple(
+            malla,
+            torso_x - 2.0 + self.direccion as f32 * 2.0,
+            torso_y + alto_torso - 4.0,
+            4.0,
+            4.0,
+            claro,
+        )?;
+
+        let brazo_alto = pixel_redondeado(20.0 + (14.0 - 20.0) * agachado);
+        let mut levantar = (aire * (8.0 - 2.0 * impulso)) as i32 as f32;
+        if aire <= 0.05 {
+            if self.derrapando {
+                levantar += 4.0;
+            } else if self.amplitud_paso < 0.05
+                && !self.euforico
+                && (self.tiempo_idle * 1.3).sin() > 0.55
+            {
+                levantar -= 4.0;
+            }
+        }
+        let mut balanceo_brazos = balanceo;
+        if self.euforico {
+            balanceo_brazos += (self.reloj_ms * 0.022).sin()
+                * 6.0
+                * (1.0 - 0.6 * self.amplitud_paso);
+            levantar += 4.0;
+        }
+        let brazo_y_izq = torso_y + 2.0 + balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
+        let brazo_y_der = torso_y + 2.0 - balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
+        let mut brazo_x = (agachado * 5.0) as i32 as f32 * self.direccion as f32;
+        if self.dash_restante > 0 {
+            brazo_x -= self.dash_direccion as f32 * 6.0;
+        }
+        bloque(malla, torso_x - 23.0 + brazo_x, brazo_y_izq, 9.0, brazo_alto, claro, contorno)?;
+        bloque(malla, torso_x + 14.0 + brazo_x, brazo_y_der, 9.0, brazo_alto, claro, contorno)?;
+        bloque_simple(
+            malla,
+            torso_x - 23.0 + brazo_x,
+            brazo_y_izq + brazo_alto - 4.0,
+            9.0,
+            4.0,
+            oscuro,
+        )?;
+        bloque_simple(
+            malla,
+            torso_x + 14.0 + brazo_x,
+            brazo_y_der + brazo_alto - 4.0,
+            9.0,
+            4.0,
+            oscuro,
+        )?;
+
+        let lado_cabeza = pixel_redondeado(26.0 + (22.0 - 26.0) * agachado);
+        let cabeza_x = torso_x + if self.muriendo {
+            0.0
+        } else {
+            (self.cabeza_retraso / 4.0).round() * 4.0
+        };
+        let cabeza_y = torso_y - lado_cabeza - (bob_cabeza - bob);
+        bloque(
+            malla,
+            cabeza_x - lado_cabeza / 2.0,
+            cabeza_y,
+            lado_cabeza,
+            lado_cabeza,
+            claro,
+            contorno,
+        )?;
+        let brillo_x = cabeza_x - lado_cabeza / 2.0
+            + if self.direccion > 0 {
+                4.0
+            } else {
+                lado_cabeza - 12.0
+            };
+        bloque_simple(malla, brillo_x, cabeza_y + 4.0, 8.0, 4.0, brillo)?;
+
+        self.construir_pelo(malla, cabeza_x, cabeza_y, contorno)?;
+        self.construir_cara(malla, cabeza_x, cabeza_y, lado_cabeza, contorno)?;
+        if self.euforico {
+            self.construir_chispas(malla, cabeza_x, cabeza_y, lado_cabeza, contorno)?;
+        }
+        Ok(())
     }
 
     fn construir_cara(
         &self,
         malla: &mut MeshBuilder,
-        cabeza_x: f32,
+        centro_x: f32,
         cabeza_y: f32,
-        base: Color,
+        lado_cabeza: f32,
         contorno: Color,
     ) -> GameResult {
-        let blanco = if self.negativo { Color::from_rgb(20, 8, 8) } else { Color::from_rgb(250, 248, 244) };
-        let pupila = if self.negativo { Color::from_rgb(255, 40, 40) } else { Color::from_rgb(18, 12, 24) };
-        let mirada: f32 = if self.mirada_invertida { -1.0 } else { 1.0 };
-        let ojo_x = cabeza_x + 9.0 + 3.0 * mirada;
-        let ojo_y = cabeza_y + 9.0;
-        let (ancho_ojo, alto_ojo) = if self.euforico || self.paranoico { (6.0, 9.0) } else { (5.0, 7.0) };
-
-        for desfase in [0.0_f32, 11.0] {
-            let x = ojo_x + desfase;
-            if self.parpadeando {
-                malla.rectangle(
-                    DrawMode::fill(),
-                    graphics::Rect::new(x, ojo_y + alto_ojo / 2.0, ancho_ojo, 2.0),
-                    contorno,
-                )?;
+        let blanco = Color::from_rgb(245, 245, 245);
+        let mut mirada = (if self.mirada_invertida { -self.direccion } else { self.direccion }) as f32;
+        let en_aire = !self.en_suelo;
+        let mut tam_ojo: f32 = if en_aire { 12.0 } else { 8.0 };
+        if self.euforico {
+            tam_ojo = 12.0;
+        } else if self.desesperado {
+            tam_ojo = 4.0;
+        } else if self.cansado {
+            tam_ojo = 8.0;
+        } else if self.paranoico {
+            tam_ojo = 12.0;
+        }
+        let mut mirada_y = if en_aire {
+            if self.vel_y < -2.0 {
+                -1.0
+            } else if self.vel_y > 2.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            1.0
+        };
+        if self.paranoico {
+            mirada = [-1.0, 0.0, 1.0, 0.0][((self.reloj_ms / 90.0) as usize) % 4];
+            mirada_y = 0.0;
+        }
+        let huecos = ((tam_ojo - 4.0) / 4.0).max(0.0);
+        let mut pupila_dx = ((mirada + 1.0) * 0.5 * huecos).round() * 4.0;
+        let mut pupila_dy = ((mirada_y + 1.0) * 0.5 * huecos).round() * 4.0;
+        let parpadeo = self.parpadeando
+            && !self.euforico
+            && !en_aire
+            && !self.paranoico
+            && !self.desesperado
+            && !self.cansado;
+        let separacion_ojo = lado_cabeza * 0.34;
+        let ojo_y = cabeza_y + lado_cabeza * 0.40;
+        for lado in [-1.0_f32, 1.0] {
+            let x = centro_x + lado * separacion_ojo;
+            let ex = x - tam_ojo / 2.0;
+            if parpadeo {
+                bloque_simple(malla, ex, ojo_y + 4.0, tam_ojo, 4.0, contorno)?;
                 continue;
             }
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(x, ojo_y, ancho_ojo, alto_ojo), blanco)?;
-            // Pupilas: diminutas y temblorosas con paranoia; locas en euforia.
-            let temblor = if self.paranoico || self.euforico { (self.reloj_ms * 0.05 + desfase).sin() } else { 0.0 };
-            let tam = if self.paranoico { 2.0 } else { 3.0 };
-            let px = x + ancho_ojo / 2.0 - tam / 2.0 + mirada * 1.5 + temblor;
-            let py = ojo_y + alto_ojo / 2.0 - tam / 2.0;
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(px, py, tam, tam), pupila)?;
-            if self.cansado {
-                // Párpado caído.
-                malla.rectangle(
-                    DrawMode::fill(),
-                    graphics::Rect::new(x, ojo_y, ancho_ojo, alto_ojo * 0.5),
-                    tono(base, 0.85),
-                )?;
+            bloque_simple(malla, ex, ojo_y, tam_ojo, tam_ojo, blanco)?;
+            if self.euforico {
+                let fase = (self.reloj_ms / 65.0) as i32;
+                pupila_dx = (fase * 5 + (lado as i32) * 2).rem_euclid(3) as f32 * 4.0;
+                pupila_dy = (fase * 7 + lado as i32).rem_euclid(3) as f32 * 4.0;
             }
+            bloque_simple(malla, ex + pupila_dx, ojo_y + pupila_dy, 4.0, 4.0, contorno)?;
             if self.desesperado {
-                // Ceja inclinada hacia el centro.
-                let inclinacion = if desfase == 0.0 { 2.0 } else { -2.0 };
-                malla.line(
-                    &[Vec2::new(x - 1.0, ojo_y - 3.0 - inclinacion), Vec2::new(x + ancho_ojo + 1.0, ojo_y - 3.0 + inclinacion)],
-                    2.0,
+                bloque_simple(
+                    malla,
+                    x - tam_ojo,
+                    ojo_y + tam_ojo + 4.0,
+                    tam_ojo * 2.0,
+                    4.0,
                     contorno,
                 )?;
+            } else if self.cansado {
+                bloque_simple(malla, ex, ojo_y, tam_ojo, 4.0, contorno)?;
+            } else if self.euforico {
+                let subida = if ((self.reloj_ms / 110.0) as i32 + (lado > 0.0) as i32).rem_euclid(2) == 0 {
+                    0.0
+                } else {
+                    4.0
+                };
+                bloque_simple(malla, ex, ojo_y - 8.0 - subida, tam_ojo, 4.0, contorno)?;
+                let extremo = if lado > 0.0 { ex + tam_ojo - 4.0 } else { ex };
+                bloque_simple(malla, extremo, ojo_y - 12.0 - subida, 4.0, 4.0, contorno)?;
             }
         }
 
-        // Boca: sonrisa enorme en euforia, mueca en desesperación.
-        let boca_x = cabeza_x + 13.0 + 3.0 * mirada;
-        let boca_y = cabeza_y + 20.0;
-        if self.euforico {
-            let late = 1.0 + 0.2 * (self.reloj_ms * 0.02).sin();
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(boca_x - 3.0, boca_y - 1.0, 12.0 * late, 4.0),
-                contorno,
-            )?;
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(boca_x - 1.0, boca_y, 8.0 * late, 1.5), blanco)?;
-        } else if self.desesperado || self.negativo {
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(boca_x, boca_y, 6.0, 4.0), contorno)?;
+        let boca_y = cabeza_y + lado_cabeza * 0.81;
+        let ancho_boca = if self.euforico {
+            20.0
+        } else if self.desesperado {
+            16.0
+        } else if self.cansado || self.paranoico {
+            12.0
+        } else if self.dash_restante > 0 {
+            16.0
         } else {
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(boca_x, boca_y + 1.0, 6.0, 2.0), contorno)?;
+            12.0
+        };
+        let boca_x = centro_x - ancho_boca / 2.0;
+        if self.euforico {
+            if ((self.reloj_ms / 110.0) as i32).rem_euclid(2) == 0 {
+                bloque_simple(malla, boca_x, boca_y, ancho_boca, 8.0, contorno)?;
+                bloque_simple(malla, boca_x + 4.0, boca_y, ancho_boca - 8.0, 4.0, blanco)?;
+            } else {
+                bloque_simple(malla, boca_x, boca_y, ancho_boca, 4.0, contorno)?;
+            }
+        } else if self.desesperado {
+            bloque_simple(malla, boca_x, boca_y - 4.0, ancho_boca, 8.0, contorno)?;
+        } else if self.cansado || self.paranoico || self.dash_restante > 0 || self.negativo {
+            bloque_simple(malla, boca_x, boca_y, ancho_boca, 4.0, contorno)?;
+        } else if en_aire {
+            bloque_simple(malla, centro_x - 2.0, boca_y, 4.0, 4.0, contorno)?;
+        } else {
+            bloque_simple(malla, boca_x, boca_y, ancho_boca, 4.0, contorno)?;
+            bloque_simple(malla, boca_x, boca_y - 4.0, 4.0, 4.0, contorno)?;
+            bloque_simple(malla, boca_x + ancho_boca - 4.0, boca_y - 4.0, 4.0, 4.0, contorno)?;
+        }
+        Ok(())
+    }
+
+    fn construir_pelo(
+        &self,
+        malla: &mut MeshBuilder,
+        centro_x: f32,
+        cabeza_y: f32,
+        color: Color,
+    ) -> GameResult {
+        let viento = (-self.vel_x / self.velocidad.max(0.01)).clamp(-1.0, 1.0);
+        let extra = if self.vel_y > 4.0 {
+            4.0
+        } else if self.vel_y < -4.0 {
+            -4.0
+        } else {
+            0.0
+        };
+        let fase = (self.reloj_ms / 70.0) as i32;
+        let mechones: &[(f32, f32)] = if self.euforico {
+            &[(-10.0, 8.0), (-5.0, 8.0), (0.0, 8.0), (5.0, 8.0), (10.0, 8.0)]
+        } else {
+            &[(-8.0, 4.0), (0.0, 8.0), (8.0, 4.0)]
+        };
+        for (indice, (offset, alto)) in mechones.iter().enumerate() {
+            let alto = if self.euforico {
+                4.0 * (2 + (fase + indice as i32 * 7).rem_euclid(3)) as f32
+            } else {
+                *alto
+            };
+            let niveles = ((alto + extra) / 4.0).floor().max(1.0) as i32;
+            for nivel in 0..niveles {
+                let desplaza = (viento * nivel as f32 * 3.0).round();
+                bloque_simple(
+                    malla,
+                    centro_x + *offset - 2.0 + desplaza,
+                    cabeza_y - (nivel as f32 + 1.0) * 4.0,
+                    4.0,
+                    4.0,
+                    color,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn construir_chispas(
+        &self,
+        malla: &mut MeshBuilder,
+        centro_x: f32,
+        cabeza_y: f32,
+        lado_cabeza: f32,
+        color: Color,
+    ) -> GameResult {
+        const ANGULOS: [f32; 6] = [-160.0, -130.0, -50.0, -20.0, 10.0, 170.0];
+        let cuadro = (self.reloj_ms / 70.0) as i32;
+        let cy = cabeza_y + lado_cabeza / 2.0;
+        for (i, grados) in ANGULOS.iter().enumerate() {
+            if (cuadro + i as i32).rem_euclid(3) == 0 {
+                continue;
+            }
+            let angulo = *grados * PI / 180.0;
+            let radio = lado_cabeza / 2.0
+                + 8.0
+                + 4.0 * ((cuadro + i as i32).rem_euclid(2) as f32);
+            let x = centro_x + angulo.cos() * radio;
+            let y = cy + angulo.sin() * radio;
+            if angulo.cos().abs() > angulo.sin().abs() {
+                bloque_simple(malla, x - 4.0, y, 8.0, 4.0, color)?;
+            } else {
+                bloque_simple(malla, x, y - 4.0, 4.0, 8.0, color)?;
+            }
         }
         Ok(())
     }
 }
 
-/// Bloque pixel-art con contorno de 2 px.
-fn bloque(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
-    malla.rectangle(DrawMode::fill(), graphics::Rect::new(x - 2.0, y - 2.0, ancho + 4.0, alto + 4.0), contorno)?;
-    malla.rectangle(DrawMode::fill(), graphics::Rect::new(x, y, ancho, alto), color)?;
+const TAMANO_PIXEL: f32 = 4.0;
+const ORIGEN_PIXEL_X: f32 = 54.0;
+const ORIGEN_PIXEL_Y: f32 = 99.0;
+
+fn pixel_redondeado(valor: f32) -> f32 {
+    (valor / TAMANO_PIXEL).round() * TAMANO_PIXEL
+}
+
+fn alinear_pixel(valor: f32, origen: f32) -> f32 {
+    ((valor + origen) / TAMANO_PIXEL).round() * TAMANO_PIXEL - origen
+}
+
+fn dimension_pixel(valor: f32) -> f32 {
+    (valor / TAMANO_PIXEL).round().max(1.0) * TAMANO_PIXEL
+}
+
+fn bloque_simple(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
+    malla.rectangle(
+        DrawMode::fill(),
+        graphics::Rect::new(
+            alinear_pixel(x, ORIGEN_PIXEL_X),
+            alinear_pixel(y, ORIGEN_PIXEL_Y),
+            dimension_pixel(ancho),
+            dimension_pixel(alto),
+        ),
+        color,
+    )?;
     Ok(())
+}
+
+/// Bloque pixel-art alineado a la misma grilla de 4 px que el diseño Python.
+fn bloque(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
+    bloque_simple(
+        malla,
+        x - 2.0,
+        y - 2.0,
+        ancho + 4.0,
+        alto + 4.0,
+        contorno,
+    )?;
+    bloque_simple(malla, x, y, ancho, alto, color)
 }
 
 /// El polvo toma un poco del color del cuerpo para no desentonar.

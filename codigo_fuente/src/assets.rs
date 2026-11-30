@@ -130,6 +130,12 @@ impl Recursos {
         }
     }
 
+    pub fn actualizar_volumen_musica(&mut self) {
+        if let Some(musica) = self.musica_baile.as_mut() {
+            musica.set_volume(self.volumen_musica);
+        }
+    }
+
     pub fn detener_baile(&mut self, ctx: &mut Context) {
         if let Some(musica) = self.musica_baile.as_mut() {
             if musica.playing() {

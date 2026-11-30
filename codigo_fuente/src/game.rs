@@ -1,4 +1,4 @@
-//! Máquina de estados del juego (Menú, Jugando, Pausa, GameOver, Victoria),
+//! Máquina de estados del juego (Menú, Ajustes, Jugando, Pausa, GameOver, Victoria),
 //! curva de dificultad, generación procedural de niveles, combo, HUD e
 //! implementación de `EventHandler` de ggez.
 //!
@@ -9,6 +9,7 @@
 //! con `--semilla` una partida es reproducible.
 
 use crate::assets::{Progreso, Recursos};
+use crate::ajustes::Ajustes;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
 use crate::physics::{
     color_desde_hue, color_hsv, con_alfa, desaturar, Plataforma, Rectangulo,
@@ -362,6 +363,7 @@ impl Combo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EstadoJuego {
     Menu,
+    Ajustes,
     Jugando,
     Pausa,
     GameOver,
@@ -373,17 +375,19 @@ enum OpcionMenu {
     Continuar,
     NuevaHistoria,
     Infinito,
+    Ajustes,
     Salir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpcionPausa {
     Continuar,
+    Ajustes,
     Menu,
     Salir,
 }
 
-const OPCIONES_PAUSA: [OpcionPausa; 3] = [OpcionPausa::Continuar, OpcionPausa::Menu, OpcionPausa::Salir];
+const OPCIONES_PAUSA: [OpcionPausa; 4] = [OpcionPausa::Continuar, OpcionPausa::Ajustes, OpcionPausa::Menu, OpcionPausa::Salir];
 
 /// Forma abstracta que flota en el fondo.
 #[derive(Debug, Clone, Copy)]
@@ -397,6 +401,8 @@ struct ParticulaAbstracta {
 
 pub struct Juego {
     estado: EstadoJuego,
+    estado_antes_ajustes: EstadoJuego,
+    ajustes: Ajustes,
     recursos: Recursos,
     progreso: Progreso,
     /// El guardado necesita el `Context`: se marca y se escribe en `update`.
@@ -434,18 +440,22 @@ pub struct Juego {
 
 impl Juego {
     pub fn nuevo(ctx: &mut Context, nivel_inicial: Option<u32>, semilla: Option<u64>) -> GameResult<Self> {
+        let ajustes = Ajustes::cargar(ctx);
+        ctx.gfx.set_mode(ajustes.modo_ventana(false))?;
         let mut rng = match semilla {
             Some(s) => StdRng::seed_from_u64(s),
             None => StdRng::from_entropy(),
         };
-        let recursos = Recursos::cargar(ctx);
+        let mut recursos = Recursos::cargar(ctx);
+        recursos.volumen_efectos = ajustes.volumen_interfaz();
+        recursos.volumen_musica = ajustes.volumen_musica();
         let progreso = Progreso::cargar(ctx);
         let nivel_continuar = nivel_inicial.unwrap_or(progreso.nivel_guardado).max(1);
 
         // Un nivel de fondo para que el menú no arranque vacío.
         let nivel = generar_nivel(&mut rng, 1, false);
         let jugador = crear_jugador(&mut rng, nivel.hue_jugador);
-        let particulas_fondo = (0..12)
+        let particulas_fondo = (0..24)
             .map(|_| ParticulaAbstracta {
                 posicion: Vec2::new(rng.gen_range(0.0..ANCHO as f32), rng.gen_range(0.0..ALTO as f32)),
                 velocidad: Vec2::new(rng.gen_range(-12.0..12.0), rng.gen_range(-8.0..8.0)),
@@ -457,6 +467,8 @@ impl Juego {
 
         Ok(Self {
             estado: EstadoJuego::Menu,
+            estado_antes_ajustes: EstadoJuego::Menu,
+            ajustes,
             recursos,
             progreso,
             progreso_pendiente: false,
@@ -491,12 +503,13 @@ impl Juego {
     // ------------------------------------------------------------------
 
     fn opciones_menu(&self) -> Vec<OpcionMenu> {
-        let mut opciones = Vec::with_capacity(4);
+        let mut opciones = Vec::with_capacity(5);
         if self.nivel_continuar > 1 {
             opciones.push(OpcionMenu::Continuar);
         }
         opciones.push(OpcionMenu::NuevaHistoria);
         opciones.push(OpcionMenu::Infinito);
+        opciones.push(OpcionMenu::Ajustes);
         opciones.push(OpcionMenu::Salir);
         opciones
     }
@@ -813,6 +826,7 @@ impl Juego {
                 }
                 OpcionMenu::Infinito if self.progreso.juego_completado => self.iniciar_partida(1, true),
                 OpcionMenu::Infinito => self.intensidad_shake = 4.0,
+                OpcionMenu::Ajustes => self.abrir_ajustes(EstadoJuego::Menu),
                 OpcionMenu::Salir => ctx.request_quit(),
             },
             KeyCode::Escape => ctx.request_quit(),
@@ -822,17 +836,61 @@ impl Juego {
 
     fn tecla_pausa(&mut self, ctx: &mut Context, tecla: KeyCode) {
         let n = OPCIONES_PAUSA.len();
+        self.seleccion_pausa = self.seleccion_pausa.min(n - 1);
         match tecla {
             KeyCode::Escape => self.estado = EstadoJuego::Jugando,
             KeyCode::Up | KeyCode::W => self.seleccion_pausa = (self.seleccion_pausa + n - 1) % n,
             KeyCode::Down | KeyCode::S => self.seleccion_pausa = (self.seleccion_pausa + 1) % n,
             KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => match OPCIONES_PAUSA[self.seleccion_pausa] {
                 OpcionPausa::Continuar => self.estado = EstadoJuego::Jugando,
+                OpcionPausa::Ajustes => self.abrir_ajustes(EstadoJuego::Pausa),
                 OpcionPausa::Menu => self.volver_al_menu(),
                 OpcionPausa::Salir => ctx.request_quit(),
             },
             _ => {}
         }
+    }
+
+    fn abrir_ajustes(&mut self, estado_anterior: EstadoJuego) {
+        self.estado_antes_ajustes = estado_anterior;
+        self.estado = EstadoJuego::Ajustes;
+    }
+
+    fn cerrar_ajustes(&mut self) {
+        self.estado = self.estado_antes_ajustes;
+    }
+
+    fn tecla_ajustes(&mut self, ctx: &mut Context, tecla: KeyCode) -> GameResult {
+        match tecla {
+            KeyCode::Escape => self.cerrar_ajustes(),
+            KeyCode::Up | KeyCode::W => self.ajustes.mover_seleccion(-1),
+            KeyCode::Down | KeyCode::S => self.ajustes.mover_seleccion(1),
+            KeyCode::Left | KeyCode::A => self.aplicar_ajuste(ctx, -1)?,
+            KeyCode::Right | KeyCode::D => self.aplicar_ajuste(ctx, 1)?,
+            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                if self.ajustes.es_opcion_volver() {
+                    self.cerrar_ajustes();
+                } else {
+                    self.aplicar_ajuste(ctx, 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn aplicar_ajuste(&mut self, ctx: &mut Context, direccion: isize) -> GameResult {
+        let resolucion = self.ajustes.seleccion_es_resolucion();
+        if !self.ajustes.ajustar(direccion) {
+            return Ok(());
+        }
+        if resolucion {
+            ctx.gfx.set_mode(self.ajustes.modo_ventana(self.pantalla_completa))?;
+        }
+        self.recursos.volumen_efectos = self.ajustes.volumen_interfaz();
+        self.recursos.volumen_musica = self.ajustes.volumen_musica();
+        self.recursos.actualizar_volumen_musica();
+        self.ajustes.guardar(ctx)
     }
 
     fn volver_al_menu(&mut self) {
@@ -866,7 +924,7 @@ impl Juego {
 
     fn dibujar_fondo(&self, malla: &mut MeshBuilder, tiempo: f32, gris: f32) -> GameResult {
         // Degradado vertical en bandas a partir del matiz del nivel.
-        let bandas = 16;
+        let bandas = self.ajustes.bandas_fondo();
         let alto_banda = ALTO as f32 / bandas as f32;
         for i in 0..bandas {
             let t = i as f32 / (bandas - 1) as f32;
@@ -877,7 +935,7 @@ impl Juego {
                 desaturar(color, gris),
             )?;
         }
-        for p in &self.particulas_fondo {
+        for p in self.particulas_fondo.iter().take(self.ajustes.particulas_fondo()) {
             let pulso = 0.5 + 0.5 * (tiempo * 0.6 + p.fase).sin();
             let color = desaturar(color_hsv(self.hue_fondo + p.hue * 0.3, 0.5, 0.9), gris);
             malla.circle(DrawMode::fill(), p.posicion, p.radio * (0.85 + 0.15 * pulso), 1.0, con_alfa(color, 0.05 + 0.04 * pulso))?;
@@ -950,8 +1008,9 @@ impl Juego {
         let r = &self.recursos;
         let blanco = Color::from_rgb(255, 245, 255);
         let sombra = Color::new(0.0, 0.0, 0.0, 0.6);
+        let escala_ui = self.ajustes.escala_ui();
         let texto_con_sombra = |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
-            let texto = r.texto(contenido, tamano);
+            let texto = r.texto(contenido, tamano * escala_ui);
             lienzo.draw(&texto, DrawParam::new().dest(pos + Vec2::new(2.0, 2.0)).color(sombra));
             lienzo.draw(&texto, DrawParam::new().dest(pos).color(color));
         };
@@ -980,11 +1039,11 @@ impl Juego {
 
         if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
             let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
-            let mut texto = r.texto(format!("NIVEL {}", self.nivel), 48.0);
+            let mut texto = r.texto(format!("NIVEL {}", self.nivel), 48.0 * escala_ui);
             texto.set_layout(TextLayout::center());
             lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 200.0)).color(con_alfa(blanco, alfa)));
             if self.resumen_combo > 0 && self.nivel > 1 {
-                let mut resumen = r.texto(format!("Mejor combo del nivel anterior: x{}", self.resumen_combo), 20.0);
+                let mut resumen = r.texto(format!("Mejor combo del nivel anterior: x{}", self.resumen_combo), 20.0 * escala_ui);
                 resumen.set_layout(TextLayout::center());
                 lienzo.draw(&resumen, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 244.0)).color(con_alfa(blanco, alfa * 0.85)));
             }
@@ -992,7 +1051,7 @@ impl Juego {
     }
 
     fn texto_centrado(&self, lienzo: &mut Canvas, contenido: impl Into<String>, tamano: f32, y: f32, color: Color) {
-        let mut texto = self.recursos.texto(contenido, tamano);
+        let mut texto = self.recursos.texto(contenido, tamano * self.ajustes.escala_ui());
         texto.set_layout(TextLayout::center());
         lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0 + 2.0, y + 2.0)).color(Color::new(0.0, 0.0, 0.0, 0.6)));
         lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, y)).color(color));
@@ -1008,19 +1067,28 @@ impl Juego {
     fn dibujar_lista(&self, ctx: &mut Context, lienzo: &mut Canvas, opciones: &[(String, bool)], seleccion: usize, y0: f32) -> GameResult {
         let mut malla = MeshBuilder::new();
         let tiempo = (self.reloj_ms / 1000.0) as f32;
+        let escala = self.ajustes.escala_ui();
         for (i, _) in opciones.iter().enumerate() {
-            let rect = graphics::Rect::new(ANCHO as f32 / 2.0 - 160.0, y0 + i as f32 * 56.0 - 22.0, 320.0, 44.0);
+            let rect = graphics::Rect::new(
+                ANCHO as f32 / 2.0 - 180.0 * escala,
+                y0 + i as f32 * 48.0 * escala - 21.0 * escala,
+                360.0 * escala,
+                42.0 * escala,
+            );
             let elegido = i == seleccion;
             let pulso = if elegido { 0.5 + 0.5 * (tiempo * 4.0).sin() } else { 0.0 };
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(rect.x + 4.0, rect.y + 4.0, rect.w, rect.h), Color::new(0.0, 0.0, 0.0, 0.5))?;
             let fondo = if elegido { Color::new(0.55 + 0.1 * pulso, 0.18, 0.62, 0.95) } else { Color::new(0.16, 0.08, 0.22, 0.85) };
-            malla.rectangle(DrawMode::fill(), rect, fondo)?;
-            malla.rectangle(DrawMode::stroke(3.0), rect, if elegido { Color::from_rgb(255, 220, 255) } else { Color::new(1.0, 1.0, 1.0, 0.3) })?;
+            crate::ajustes::agregar_panel_pixel(
+                &mut malla,
+                rect,
+                fondo,
+                if elegido { Color::from_rgb(255, 220, 120) } else { Color::new(0.72, 0.62, 0.8, 0.55) },
+            )?;
         }
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
         for (i, (etiqueta, habilitada)) in opciones.iter().enumerate() {
             let color = if *habilitada { Color::WHITE } else { Color::new(1.0, 1.0, 1.0, 0.4) };
-            self.texto_centrado(lienzo, etiqueta.clone(), 24.0, y0 + i as f32 * 56.0, color);
+            self.texto_centrado(lienzo, etiqueta.clone(), 22.0, y0 + i as f32 * 48.0 * escala, color);
         }
         Ok(())
     }
@@ -1045,11 +1113,19 @@ impl Juego {
                 lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
             }
         }
-        self.velo(ctx, lienzo, 0.45)?;
+        self.velo(ctx, lienzo, 0.65)?;
 
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let flotacion = (tiempo * 1.6).sin() * 4.0;
-        self.texto_centrado(lienzo, "MR. PATI", 72.0, 110.0 + flotacion, Color::from_rgb(255, 230, 255));
+        let mut marco = MeshBuilder::new();
+        crate::ajustes::agregar_panel_pixel(
+            &mut marco,
+            graphics::Rect::new(190.0, 46.0, 420.0, 124.0),
+            Color::from_rgba(27, 16, 43, 232),
+            Color::from_rgb(220, 133, 255),
+        )?;
+        lienzo.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
+        self.texto_centrado(lienzo, "MR. PATI", 64.0, 80.0 + flotacion, Color::from_rgb(255, 230, 255));
 
         let opciones: Vec<(String, bool)> = self
             .opciones_menu()
@@ -1059,20 +1135,21 @@ impl Juego {
                 OpcionMenu::NuevaHistoria => ("Nueva historia".to_string(), true),
                 OpcionMenu::Infinito if self.progreso.juego_completado => ("Modo infinito".to_string(), true),
                 OpcionMenu::Infinito => ("Modo infinito (bloqueado)".to_string(), false),
+                OpcionMenu::Ajustes => ("Ajustes".to_string(), true),
                 OpcionMenu::Salir => ("Salir".to_string(), true),
             })
             .collect();
         let seleccion = self.seleccion_menu.min(opciones.len() - 1);
-        self.dibujar_lista(ctx, lienzo, &opciones, seleccion, 250.0)?;
+        self.dibujar_lista(ctx, lienzo, &opciones, seleccion, 220.0)?;
 
         if self.progreso.mejor_puntaje_infinito > 0 {
-            self.texto_centrado(lienzo, format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito), 18.0, 500.0, Color::from_rgb(255, 220, 120));
+            self.texto_centrado(lienzo, format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito), 18.0, 514.0, Color::from_rgb(255, 220, 120));
         }
         self.texto_centrado(
             lienzo,
             "A/D o flechas: mover · ESPACIO: saltar (doble salto) · SHIFT: dash · S: agacharse",
             15.0,
-            560.0,
+            570.0,
             Color::new(1.0, 1.0, 1.0, 0.75),
         );
         Ok(())
@@ -1115,14 +1192,17 @@ impl EventHandler<GameError> for Juego {
 
         match self.estado {
             EstadoJuego::Menu => self.dibujar_menu(ctx, &mut lienzo)?,
+            EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut lienzo, &self.recursos)?,
             EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut lienzo)?,
             EstadoJuego::Pausa => {
                 self.dibujar_partida(ctx, &mut lienzo)?;
                 self.velo(ctx, &mut lienzo, 0.6)?;
                 self.texto_centrado(&mut lienzo, "PAUSA", 56.0, 150.0, Color::WHITE);
-                let opciones: Vec<(String, bool)> =
-                    ["Continuar", "Menú principal", "Salir"].iter().map(|t| (t.to_string(), true)).collect();
-                self.dibujar_lista(ctx, &mut lienzo, &opciones, self.seleccion_pausa, 260.0)?;
+                let opciones: Vec<(String, bool)> = ["Continuar", "Ajustes", "Menú principal", "Salir"]
+                    .iter()
+                    .map(|t| (t.to_string(), true))
+                    .collect();
+                self.dibujar_lista(ctx, &mut lienzo, &opciones, self.seleccion_pausa, 240.0)?;
             }
             EstadoJuego::GameOver => {
                 self.dibujar_partida(ctx, &mut lienzo)?;
@@ -1164,6 +1244,7 @@ impl EventHandler<GameError> for Juego {
 
         match self.estado {
             EstadoJuego::Menu if !repetido => self.tecla_menu(ctx, tecla),
+            EstadoJuego::Ajustes if !repetido => self.tecla_ajustes(ctx, tecla)?,
             EstadoJuego::Pausa if !repetido => self.tecla_pausa(ctx, tecla),
             EstadoJuego::Jugando => match tecla {
                 KeyCode::Escape if !repetido => {

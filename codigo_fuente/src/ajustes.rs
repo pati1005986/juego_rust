@@ -1,0 +1,367 @@
+use ggez::conf::{FullscreenType, WindowMode};
+use ggez::glam::Vec2;
+use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextLayout};
+use ggez::{Context, GameResult};
+use std::io::{Read, Write};
+
+const RUTA_AJUSTES: &str = "/ajustes.txt";
+const RESOLUCIONES: [(u32, u32); 4] = [(800, 600), (1024, 768), (1280, 720), (1920, 1080)];
+const VOLUMENES: [f32; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+const ESCALAS_UI: [f32; 5] = [0.8, 0.9, 1.0, 1.1, 1.2];
+const CALIDADES: [&str; 3] = ["BAJA", "MEDIA", "ALTA"];
+const CANTIDAD_OPCIONES: usize = 6;
+
+#[derive(Debug, Clone)]
+pub struct Ajustes {
+    resolucion: usize,
+    volumen_interfaz: usize,
+    volumen_musica: usize,
+    calidad_grafica: usize,
+    escala_ui: usize,
+    seleccion: usize,
+}
+
+impl Default for Ajustes {
+    fn default() -> Self {
+        Self {
+            resolucion: 0,
+            volumen_interfaz: 8,
+            volumen_musica: 8,
+            calidad_grafica: 1,
+            escala_ui: 2,
+            seleccion: 0,
+        }
+    }
+}
+
+impl Ajustes {
+    pub fn cargar(ctx: &Context) -> Self {
+        let mut contenido = String::new();
+        let mut archivo = match ctx.fs.open(RUTA_AJUSTES) {
+            Ok(archivo) => archivo,
+            Err(_) => return Self::default(),
+        };
+        if let Err(error) = archivo.read_to_string(&mut contenido) {
+            eprintln!("[ajustes] no se pudo leer {RUTA_AJUSTES}: {error}");
+            return Self::default();
+        }
+
+        let mut ajustes = Self::default();
+        for linea in contenido.lines() {
+            let Some((clave, valor)) = linea.split_once('=') else {
+                continue;
+            };
+            let Ok(valor) = valor.trim().parse::<usize>() else {
+                continue;
+            };
+            match clave.trim() {
+                "resolucion" => ajustes.resolucion = valor.min(RESOLUCIONES.len() - 1),
+                "volumen_interfaz" => ajustes.volumen_interfaz = valor.min(VOLUMENES.len() - 1),
+                "volumen_musica" => ajustes.volumen_musica = valor.min(VOLUMENES.len() - 1),
+                "calidad_grafica" => ajustes.calidad_grafica = valor.min(CALIDADES.len() - 1),
+                "escala_ui" => ajustes.escala_ui = valor.min(ESCALAS_UI.len() - 1),
+                _ => {}
+            }
+        }
+        ajustes
+    }
+
+    pub fn guardar(&self, ctx: &Context) -> GameResult {
+        let contenido = format!(
+            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\nescala_ui={}\n",
+            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.escala_ui
+        );
+        let mut archivo = ctx.fs.create(RUTA_AJUSTES)?;
+        archivo.write_all(contenido.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn modo_ventana(&self, pantalla_completa: bool) -> WindowMode {
+        let (ancho, alto) = RESOLUCIONES[self.resolucion];
+        WindowMode::default()
+            .dimensions(ancho as f32, alto as f32)
+            .resizable(true)
+            .fullscreen_type(if pantalla_completa {
+                FullscreenType::Desktop
+            } else {
+                FullscreenType::Windowed
+            })
+    }
+
+    pub fn volumen_interfaz(&self) -> f32 {
+        VOLUMENES[self.volumen_interfaz]
+    }
+
+    pub fn volumen_musica(&self) -> f32 {
+        VOLUMENES[self.volumen_musica]
+    }
+
+    pub fn escala_ui(&self) -> f32 {
+        ESCALAS_UI[self.escala_ui]
+    }
+
+    pub fn bandas_fondo(&self) -> usize {
+        [8, 16, 24][self.calidad_grafica]
+    }
+
+    pub fn particulas_fondo(&self) -> usize {
+        [6, 12, 24][self.calidad_grafica]
+    }
+
+    pub fn mover_seleccion(&mut self, direccion: isize) {
+        self.seleccion =
+            (self.seleccion as isize + direccion).rem_euclid(CANTIDAD_OPCIONES as isize) as usize;
+    }
+
+    pub fn seleccion_es_resolucion(&self) -> bool {
+        self.seleccion == 0
+    }
+
+    pub fn es_opcion_volver(&self) -> bool {
+        self.seleccion == CANTIDAD_OPCIONES - 1
+    }
+
+    pub fn ajustar(&mut self, direccion: isize) -> bool {
+        let antes = self.valor_seleccionado();
+        match self.seleccion {
+            0 => {
+                self.resolucion = (self.resolucion as isize + direccion)
+                    .rem_euclid(RESOLUCIONES.len() as isize)
+                    as usize
+            }
+            1 => {
+                self.volumen_interfaz = (self.volumen_interfaz as isize + direccion)
+                    .clamp(0, VOLUMENES.len() as isize - 1)
+                    as usize
+            }
+            2 => {
+                self.volumen_musica = (self.volumen_musica as isize + direccion)
+                    .clamp(0, VOLUMENES.len() as isize - 1)
+                    as usize
+            }
+            3 => {
+                self.calidad_grafica = (self.calidad_grafica as isize + direccion)
+                    .rem_euclid(CALIDADES.len() as isize)
+                    as usize
+            }
+            4 => {
+                self.escala_ui = (self.escala_ui as isize + direccion)
+                    .rem_euclid(ESCALAS_UI.len() as isize) as usize
+            }
+            _ => {}
+        }
+        antes != self.valor_seleccionado()
+    }
+
+    fn valor_seleccionado(&self) -> usize {
+        match self.seleccion {
+            0 => self.resolucion,
+            1 => self.volumen_interfaz,
+            2 => self.volumen_musica,
+            3 => self.calidad_grafica,
+            4 => self.escala_ui,
+            _ => 0,
+        }
+    }
+
+    fn etiqueta_valor(&self, opcion: usize) -> String {
+        match opcion {
+            0 => {
+                let (ancho, alto) = RESOLUCIONES[self.resolucion];
+                format!("{ancho} x {alto}")
+            }
+            1 => format!("{}%", (self.volumen_interfaz() * 100.0).round() as u32),
+            2 => format!("{}%", (self.volumen_musica() * 100.0).round() as u32),
+            3 => CALIDADES[self.calidad_grafica].to_string(),
+            4 => format!("{}%", (self.escala_ui() * 100.0).round() as u32),
+            _ => "VOLVER".to_string(),
+        }
+    }
+
+    pub fn dibujar(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        recursos: &crate::assets::Recursos,
+    ) -> GameResult {
+        let escala = self.escala_ui();
+        let mut fondo = MeshBuilder::new();
+        fondo.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(0.0, 0.0, 800.0, 600.0),
+            Color::from_rgba(12, 7, 24, 242),
+        )?;
+        agregar_panel_pixel(
+            &mut fondo,
+            escalar_rect(graphics::Rect::new(70.0, 54.0, 660.0, 492.0), escala),
+            Color::from_rgb(27, 16, 43),
+            Color::from_rgb(220, 133, 255),
+        )?;
+
+        for opcion in 0..CANTIDAD_OPCIONES {
+            let rect = escalar_rect(
+                graphics::Rect::new(108.0, 132.0 + opcion as f32 * 54.0, 584.0, 44.0),
+                escala,
+            );
+            let color = if opcion == self.seleccion {
+                Color::from_rgb(92, 40, 120)
+            } else {
+                Color::from_rgb(39, 26, 56)
+            };
+            agregar_panel_pixel(
+                &mut fondo,
+                rect,
+                color,
+                if opcion == self.seleccion {
+                    Color::from_rgb(255, 220, 120)
+                } else {
+                    Color::from_rgb(104, 79, 125)
+                },
+            )?;
+        }
+        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
+
+        dibujar_texto(
+            lienzo,
+            recursos,
+            "AJUSTES",
+            escalar_punto(Vec2::new(400.0, 78.0), escala),
+            34.0 * escala,
+            Color::from_rgb(255, 225, 130),
+        );
+        let etiquetas = [
+            "RESOLUCIÓN",
+            "VOLUMEN INTERFAZ",
+            "VOLUMEN MUSICA",
+            "GRÁFICOS",
+            "TAMAÑO UI",
+            "VOLVER",
+        ];
+        for (opcion, etiqueta) in etiquetas.iter().enumerate() {
+            let y = 145.0 + opcion as f32 * 54.0;
+            let color = if opcion == self.seleccion {
+                Color::WHITE
+            } else {
+                Color::from_rgb(201, 188, 215)
+            };
+            dibujar_texto(
+                lienzo,
+                recursos,
+                etiqueta,
+                escalar_punto(Vec2::new(132.0, y), escala),
+                17.0 * escala,
+                color,
+            );
+            dibujar_texto(
+                lienzo,
+                recursos,
+                &self.etiqueta_valor(opcion),
+                escalar_punto(Vec2::new(668.0, y), escala),
+                17.0 * escala,
+                if opcion == self.seleccion {
+                    Color::from_rgb(255, 220, 120)
+                } else {
+                    Color::from_rgb(156, 239, 211)
+                },
+            );
+        }
+        dibujar_texto(
+            lienzo,
+            recursos,
+            "FLECHAS: NAVEGAR / CAMBIAR     ENTER: CAMBIAR     ESC: VOLVER",
+            escalar_punto(Vec2::new(400.0, 504.0), escala),
+            12.0 * escala,
+            Color::from_rgb(174, 158, 191),
+        );
+        Ok(())
+    }
+}
+
+fn escalar_rect(rect: graphics::Rect, escala: f32) -> graphics::Rect {
+    graphics::Rect::new(
+        400.0 + (rect.x - 400.0) * escala,
+        300.0 + (rect.y - 300.0) * escala,
+        rect.w * escala,
+        rect.h * escala,
+    )
+}
+
+fn escalar_punto(punto: Vec2, escala: f32) -> Vec2 {
+    Vec2::new(
+        400.0 + (punto.x - 400.0) * escala,
+        300.0 + (punto.y - 300.0) * escala,
+    )
+}
+
+pub fn agregar_panel_pixel(
+    malla: &mut MeshBuilder,
+    rect: graphics::Rect,
+    fondo: Color,
+    borde: Color,
+) -> GameResult {
+    malla.rectangle(DrawMode::fill(), rect, fondo)?;
+    malla.rectangle(DrawMode::stroke(4.0), rect, borde)?;
+    let pixel = 8.0;
+    for (x, y) in [
+        (rect.x, rect.y),
+        (rect.x + rect.w - pixel, rect.y),
+        (rect.x, rect.y + rect.h - pixel),
+        (rect.x + rect.w - pixel, rect.y + rect.h - pixel),
+    ] {
+        malla.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(x, y, pixel, pixel),
+            borde,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn resolucion_cicla_entre_opciones() {
+        let mut ajustes = Ajustes::default();
+        assert!(ajustes.ajustar(-1));
+        assert_eq!(ajustes.etiqueta_valor(0), "1920 x 1080");
+    }
+
+    #[test]
+    fn volumen_interfaz_se_limita_al_rango_valido() {
+        let mut ajustes = Ajustes::default();
+        ajustes.mover_seleccion(1);
+        for _ in 0..8 {
+            assert!(ajustes.ajustar(-1));
+        }
+        assert_eq!(ajustes.etiqueta_valor(1), "0%");
+        assert!(!ajustes.ajustar(-1));
+    }
+
+    #[test]
+    fn calidad_grafica_cambia_el_detalle_del_fondo() {
+        let mut ajustes = Ajustes::default();
+        ajustes.mover_seleccion(3);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.bandas_fondo(), 24);
+        assert_eq!(ajustes.particulas_fondo(), 24);
+    }
+}
+
+fn dibujar_texto(
+    lienzo: &mut Canvas,
+    recursos: &crate::assets::Recursos,
+    contenido: &str,
+    posicion: Vec2,
+    tamano: f32,
+    color: Color,
+) {
+    let mut texto = recursos.texto(contenido, tamano);
+    texto.set_layout(TextLayout::center());
+    let sombra = DrawParam::new()
+        .dest(posicion + Vec2::new(2.0, 2.0))
+        .color(Color::from_rgba(0, 0, 0, 220));
+    lienzo.draw(&texto, sombra);
+    lienzo.draw(&texto, DrawParam::new().dest(posicion).color(color));
+}
