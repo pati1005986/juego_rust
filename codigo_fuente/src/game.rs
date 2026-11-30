@@ -8,14 +8,13 @@
 //! la versión Pygame. Toda la aleatoriedad sale de un único `StdRng`, así que
 //! con `--semilla` una partida es reproducible.
 
-use crate::assets::{Progreso, Recursos};
 use crate::ajustes::Ajustes;
+use crate::assets::{Progreso, Recursos};
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
 use crate::eventos::EventosVisuales;
 use crate::fondo::{self, ParticulaAbstracta};
 use crate::physics::{
-    color_desde_hue, con_alfa, Plataforma, Rectangulo,
-};
+    color_desde_hue, con_alfa, Plataforma, Rectangulo};
 use crate::player::{Agarre, EntradaJugador, Jugador, Sonido};
 use ggez::conf::FullscreenType;
 use ggez::event::EventHandler;
@@ -211,13 +210,16 @@ fn crear_plataforma_opcional(
     let falso = nivel < NIVEL_SALTOS_LARGOS && rng.gen::<f32>() < 0.30;
     let hue = rng.gen::<f32>();
     let es_trampa = hay_peligros(nivel, modo_infinito) && (falso || rng.gen::<f32>() < 0.20);
-    Plataforma::nueva(rng, x_opcional, y_opcional, ancho, 20, hue, es_trampa, prob_movil)
+    Plataforma::nueva(rng, x_opcional, y_opcional, ancho, 20, hue, es_trampa, prob_movil,
+    )
 }
 
-fn crear_plataformas(rng: &mut impl Rng, nivel: u32, modo_infinito: bool, p: &ParametrosDificultad) -> Vec<Plataforma> {
+fn crear_plataformas(rng: &mut impl Rng, nivel: u32, modo_infinito: bool, p: &ParametrosDificultad,
+) -> Vec<Plataforma> {
     let prob_movil = p.probabilidad_plataforma_movil;
     let hue = rng.gen::<f32>();
-    let mut plataformas = vec![Plataforma::nueva(rng, 50, 300, 150, 20, hue, false, prob_movil)];
+    let mut plataformas = vec![Plataforma::nueva(rng, 50, 300, 150, 20, hue, false, prob_movil,
+    )];
     let mut guia = plataformas[0].rect;
 
     let (cantidad, distancia_x, desnivel) = diseno_por_nivel(rng, nivel);
@@ -235,7 +237,8 @@ fn crear_plataformas(rng: &mut impl Rng, nivel: u32, modo_infinito: bool, p: &Pa
 
         // Las rutas opcionales no reemplazan la ruta principal.
         if nivel >= NIVEL_TRAMPAS && indice % 2 == 1 && rng.gen::<f32>() < 0.65 {
-            plataformas.push(crear_plataforma_opcional(rng, x, y, nivel, modo_infinito, prob_movil));
+            plataformas.push(crear_plataforma_opcional(rng, x, y, nivel, modo_infinito, prob_movil,
+            ));
         }
     }
     plataformas
@@ -244,11 +247,13 @@ fn crear_plataformas(rng: &mut impl Rng, nivel: u32, modo_infinito: bool, p: &Pa
 /// El clon debe caber sobre la plataforma sin chocar al aparecer.
 fn posicion_segura_perseguidor(indice: usize, plataformas: &[Plataforma]) -> bool {
     let p = &plataformas[indice];
-    let rect = Rectangulo::nuevo(p.rect.derecha() - 40, p.rect_colision().arriba() - 70, 40, 70);
+    let rect = Rectangulo::nuevo(p.rect.derecha() - 40, p.rect_colision().arriba() - 70, 40, 70,
+    );
     !plataformas.iter().enumerate().any(|(i, otra)| i != indice && rect.colisiona(&otra.rect))
 }
 
-fn crear_plataforma_perseguidor(rng: &mut impl Rng, plataformas: &[Plataforma]) -> Option<Plataforma> {
+fn crear_plataforma_perseguidor(rng: &mut impl Rng, plataformas: &[Plataforma],
+) -> Option<Plataforma> {
     let mut alturas = vec![300];
     for desplazamiento in (20..ALTO).step_by(20) {
         alturas.extend([300 - desplazamiento, 300 + desplazamiento]);
@@ -316,11 +321,13 @@ pub fn generar_nivel(rng: &mut impl Rng, nivel: u32, modo_infinito: bool) -> Niv
             entidades.push(crear_perseguidor(rng, &plataformas, indice, POS_SPAWN));
         }
     }
-    Nivel { plataformas, hue_fondo, hue_jugador, entidades }
+    Nivel { plataformas, hue_fondo, hue_jugador, entidades,
+    }
 }
 
 fn crear_jugador(rng: &mut impl Rng, hue_jugador: f32) -> Jugador {
-    let mut jugador = Jugador::nuevo(rng, POS_SPAWN.x as i32, POS_SPAWN.y as i32, color_desde_hue(hue_jugador), true);
+    let mut jugador = Jugador::nuevo(rng, POS_SPAWN.x as i32, POS_SPAWN.y as i32, color_desde_hue(hue_jugador), true,
+    );
     jugador.rect.fijar_centro(POS_SPAWN.x as i32, POS_SPAWN.y as i32);
     jugador
 }
@@ -390,11 +397,13 @@ enum OpcionPausa {
     Salir,
 }
 
-const OPCIONES_PAUSA: [OpcionPausa; 4] = [OpcionPausa::Continuar, OpcionPausa::Ajustes, OpcionPausa::Menu, OpcionPausa::Salir];
+const OPCIONES_PAUSA: [OpcionPausa; 4] = [OpcionPausa::Continuar, OpcionPausa::Ajustes, OpcionPausa::Menu, OpcionPausa::Salir,
+];
 
 #[derive(Debug, Clone)]
 struct EscenaAnterior {
-    jugador: Jugador,
+    posicion_jugador: Vec2,
+    color_jugador: Color,
     plataformas: Vec<Plataforma>,
     entidades: Vec<Entidad>,
     hue_fondo: f32,
@@ -404,6 +413,7 @@ struct EscenaAnterior {
 #[derive(Debug, Clone)]
 struct TransicionNivel {
     tiempo: f32,
+    duracion: f32,
     escena_anterior: EscenaAnterior,
 }
 
@@ -449,7 +459,8 @@ pub struct Juego {
 }
 
 impl Juego {
-    pub fn nuevo(ctx: &mut Context, nivel_inicial: Option<u32>, semilla: Option<u64>) -> GameResult<Self> {
+    pub fn nuevo(ctx: &mut Context, nivel_inicial: Option<u32>, semilla: Option<u64>,
+    ) -> GameResult<Self> {
         let ajustes = Ajustes::cargar(ctx);
         ctx.gfx.set_mode(ajustes.modo_ventana(false))?;
         let mut rng = match semilla {
@@ -467,7 +478,8 @@ impl Juego {
         let jugador = crear_jugador(&mut rng, nivel.hue_jugador);
         let particulas_fondo = (0..24)
             .map(|_| ParticulaAbstracta {
-                posicion: Vec2::new(rng.gen_range(0.0..ANCHO as f32), rng.gen_range(0.0..ALTO as f32)),
+                posicion: Vec2::new(rng.gen_range(0.0..ANCHO as f32), rng.gen_range(0.0..ALTO as f32),
+                ),
                 velocidad: Vec2::new(rng.gen_range(-12.0..12.0), rng.gen_range(-8.0..8.0)),
                 radio: rng.gen_range(18.0..70.0),
                 hue: rng.gen(),
@@ -591,7 +603,7 @@ impl Juego {
             EstadoJuego::Transicion => {
                 let finalizada = if let Some(transicion) = &mut self.transicion_nivel {
                     transicion.tiempo += DT;
-                    transicion.tiempo >= crate::transicion::DURACION
+                    transicion.tiempo >= transicion.duracion
                 } else {
                     true
                 };
@@ -737,7 +749,8 @@ impl Juego {
     }
 
     fn comprobar_trampa(&mut self) {
-        let Some(indice) = self.jugador.plataforma_actual else { return };
+        let Some(indice) = self.jugador.plataforma_actual else { return;
+        };
         if !self.jugador.en_suelo || !self.plataformas[indice].es_trampa {
             return;
         }
@@ -757,7 +770,7 @@ impl Juego {
         self.intensidad_shake = 9.0;
         self.combo.reiniciar();
         self.estado = EstadoJuego::GameOver;
-        self.eventos.iniciar_game_over(self.nivel, self.reloj_ms);
+        self.eventos.iniciar_game_over(self.nivel, self.reloj_ms, self.modo_infinito);
         // En la historia, perder devuelve al nivel 1 (como el original).
         self.guardar_nivel_historia(1);
     }
@@ -775,7 +788,11 @@ impl Juego {
 
     fn pasar_al_siguiente_nivel(&mut self) {
         let escena_anterior = EscenaAnterior {
-            jugador: self.jugador.clone(),
+            posicion_jugador: Vec2::new(
+                self.jugador.rect.centro_x() as f32,
+                self.jugador.rect.centro_y() as f32,
+            ),
+            color_jugador: self.jugador.color,
             plataformas: self.plataformas.clone(),
             entidades: self.entidades.clone(),
             hue_fondo: self.hue_fondo,
@@ -820,6 +837,7 @@ impl Juego {
         self.intensidad_shake = self.intensidad_shake.max(4.0);
         self.transicion_nivel = Some(TransicionNivel {
             tiempo: 0.0,
+            duracion: crate::transicion::duracion(self.modo_infinito),
             escena_anterior,
         });
         self.estado = EstadoJuego::Transicion;
@@ -858,18 +876,24 @@ impl Juego {
             KeyCode::Up | KeyCode::W => {
                 self.seleccion_menu = (self.seleccion_menu + opciones.len() - 1) % opciones.len();
             }
-            KeyCode::Down | KeyCode::S => self.seleccion_menu = (self.seleccion_menu + 1) % opciones.len(),
-            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => match opciones[self.seleccion_menu] {
+            KeyCode::Down | KeyCode::S => {
+                self.seleccion_menu = (self.seleccion_menu + 1) % opciones.len()
+            }
+            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                match opciones[self.seleccion_menu] {
                 OpcionMenu::Continuar => self.iniciar_partida(self.nivel_continuar, false),
                 OpcionMenu::NuevaHistoria => {
                     self.modo_infinito = false;
                     self.iniciar_partida(1, false);
                 }
-                OpcionMenu::Infinito if self.progreso.juego_completado => self.iniciar_partida(1, true),
-                OpcionMenu::Infinito => self.intensidad_shake = 4.0,
+                OpcionMenu::Infinito if self.progreso.juego_completado => {
+                        self.iniciar_partida(1, true)
+                    }
+                    OpcionMenu::Infinito => self.intensidad_shake = 4.0,
                 OpcionMenu::Ajustes => self.abrir_ajustes(EstadoJuego::Menu),
                 OpcionMenu::Salir => ctx.request_quit(),
-            },
+            }
+            }
             KeyCode::Escape => ctx.request_quit(),
             _ => {}
         }
@@ -882,12 +906,14 @@ impl Juego {
             KeyCode::Escape => self.estado = EstadoJuego::Jugando,
             KeyCode::Up | KeyCode::W => self.seleccion_pausa = (self.seleccion_pausa + n - 1) % n,
             KeyCode::Down | KeyCode::S => self.seleccion_pausa = (self.seleccion_pausa + 1) % n,
-            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => match OPCIONES_PAUSA[self.seleccion_pausa] {
+            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                match OPCIONES_PAUSA[self.seleccion_pausa] {
                 OpcionPausa::Continuar => self.estado = EstadoJuego::Jugando,
                 OpcionPausa::Ajustes => self.abrir_ajustes(EstadoJuego::Pausa),
                 OpcionPausa::Menu => self.volver_al_menu(),
                 OpcionPausa::Salir => ctx.request_quit(),
-            },
+            }
+            }
             _ => {}
         }
     }
@@ -963,13 +989,14 @@ impl Juego {
     // Render
     // ------------------------------------------------------------------
 
-    fn dibujar_fondo(&self, malla: &mut MeshBuilder, tiempo: f32, hue: f32, gris: f32, nivel: u32) -> GameResult {
+    fn dibujar_fondo(&self, malla: &mut MeshBuilder, tiempo: f32, hue: f32, gris: f32, nivel: u32,
+    ) -> GameResult {
         fondo::dibujar(
             malla,
             tiempo,
             hue,
             gris,
-            if self.modo_infinito { self.nivel } else { nivel },
+            nivel,
             self.modo_infinito,
             self.ajustes.bandas_fondo(),
             self.ajustes.particulas_fondo(),
@@ -989,11 +1016,13 @@ impl Juego {
         tiempo: f32,
         desplazamiento: Vec2,
         desplazamiento_jugador: Vec2,
+        dibujar_jugador: bool,
     ) -> GameResult {
         let gris = saturacion_nivel(nivel_visual);
         let mut fondo = MeshBuilder::new();
         self.dibujar_fondo(&mut fondo, tiempo, hue_fondo, gris, nivel_visual)?;
-        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new().dest(desplazamiento * 0.4));
+        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new().dest(desplazamiento * 0.4),
+        );
 
         let mut mundo = MeshBuilder::new();
         for plataforma in plataformas {
@@ -1002,13 +1031,17 @@ impl Juego {
         for entidad in entidades {
             entidad.dibujar_en_lote(&mut mundo, tiempo, gris)?;
         }
-        jugador.dibujar_efectos(&mut mundo, gris)?;
-        lienzo.draw(&Mesh::from_data(ctx, mundo.build()), DrawParam::new().dest(desplazamiento));
+        if dibujar_jugador {
+            jugador.dibujar_efectos(&mut mundo, gris)?;
+        }
+        lienzo.draw(&Mesh::from_data(ctx, mundo.build()), DrawParam::new().dest(desplazamiento),
+        );
 
         for entidad in entidades {
             entidad.dibujar_cuerpo(ctx, lienzo, desplazamiento, gris)?;
         }
-        if self.estado != EstadoJuego::GameOver || jugador.rect.arriba() < ALTO {
+        if dibujar_jugador && (self.estado != EstadoJuego::GameOver || jugador.rect.arriba() < ALTO)
+        {
             jugador.dibujar(ctx, lienzo, desplazamiento + desplazamiento_jugador, gris)?;
         }
         Ok(())
@@ -1026,19 +1059,20 @@ impl Juego {
         };
 
         if let Some(transicion) = &self.transicion_nivel {
-            let avance = crate::transicion::progreso(transicion.tiempo);
+            let avance = crate::transicion::progreso(transicion.tiempo, transicion.duracion);
             let escena = &transicion.escena_anterior;
             self.dibujar_escena(
                 ctx,
                 lienzo,
                 &escena.plataformas,
                 &escena.entidades,
-                &escena.jugador,
+                &self.jugador,
                 escena.hue_fondo,
                 escena.nivel_visual,
                 tiempo,
                 Vec2::new(-ANCHO as f32 * avance, 0.0) + sacudida,
                 Vec2::ZERO,
+                false,
             )?;
             self.dibujar_escena(
                 ctx,
@@ -1050,9 +1084,30 @@ impl Juego {
                 nivel_visual,
                 tiempo,
                 Vec2::new(ANCHO as f32 * (1.0 - avance), 0.0) + sacudida,
-                Vec2::new(0.0, crate::transicion::altura_jugador(transicion.tiempo)),
+                Vec2::ZERO,
+                false,
             )?;
-            crate::transicion::dibujar_cara(ctx, lienzo, transicion.tiempo, self.jugador.color)?;
+            let destino = Vec2::new(
+                self.jugador.rect.centro_x() as f32,
+                self.jugador.rect.centro_y() as f32,
+            );
+            let posicion = crate::transicion::posicion_jugador(transicion.tiempo,
+                transicion.duracion,
+                escena.posicion_jugador,
+                destino,
+            ) + sacudida;
+            crate::transicion::dibujar_cara(ctx, lienzo, transicion.tiempo,
+                transicion.duracion,
+                crate::physics::mezclar(escena.color_jugador, self.jugador.color, avance),
+                posicion,
+            )?;
+            let mut jugador_transicion = self.jugador.clone();
+            jugador_transicion
+                .rect
+                .fijar_centro(posicion.x.round() as i32, posicion.y.round() as i32);
+            jugador_transicion.color =
+                crate::physics::mezclar(escena.color_jugador, self.jugador.color, avance);
+            jugador_transicion.dibujar(ctx, lienzo, Vec2::ZERO, saturacion_nivel(nivel_visual))?;
         } else {
             self.dibujar_escena(
                 ctx,
@@ -1065,6 +1120,7 @@ impl Juego {
                 tiempo,
                 sacudida,
                 Vec2::ZERO,
+                true,
             )?;
         }
 
@@ -1102,6 +1158,7 @@ impl Juego {
             }
         }
         self.dibujar_hud(lienzo, tiempo);
+        self.dibujar_flashback_especial(ctx, lienzo, tiempo)?;
         Ok(())
     }
 
@@ -1124,6 +1181,162 @@ impl Juego {
         Ok(())
     }
 
+    fn dibujar_despertar_carboncillo(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        tiempo: f32,
+    ) -> GameResult<bool> {
+        let Some(imagen) = self.recursos.retrato_carboncillo.as_ref() else {
+            return Ok(false);
+        };
+        let escala_x = ANCHO as f32 / imagen.width() as f32;
+        let escala_y = ALTO as f32 / imagen.height() as f32;
+        let cuadro = (tiempo * 4.44) as u32;
+        let temblor_x = (tiempo * 28.0).sin() * 2.0;
+        let temblor_y = (tiempo * 31.0).cos() * 2.0;
+        let tono = match cuadro % 4 {
+            0 => 0.88,
+            1 => 1.0,
+            2 => 0.80,
+            _ => 0.94,
+        };
+        lienzo.draw(
+            imagen,
+            DrawParam::new()
+                .dest(Vec2::new(temblor_x, temblor_y))
+                .scale(Vec2::new(escala_x, escala_y))
+                .color(Color::new(tono, tono, tono, 1.0)),
+        );
+
+        let mut textura = MeshBuilder::new();
+        textura.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
+            Color::new(0.01, 0.01, 0.015, 0.16),
+        )?;
+        for i in 0..28_u32 {
+            let semilla = cuadro
+                .wrapping_mul(2_246_822_519)
+                .wrapping_add(i.wrapping_mul(3_266_489_917));
+            let x = (semilla % ANCHO as u32) as f32;
+            let y = (semilla.rotate_left(11) % ALTO as u32) as f32;
+            let tamano = 1.0 + (semilla % 4) as f32;
+            let alfa = 0.08 + (semilla.rotate_left(5) % 12) as f32 / 100.0;
+            textura.rectangle(
+                DrawMode::fill(),
+                graphics::Rect::new(x, y, tamano, tamano),
+                Color::new(0.94, 0.91, 0.82, alfa),
+            )?;
+        }
+        lienzo.draw(&Mesh::from_data(ctx, textura.build()), DrawParam::new());
+        self.texto_centrado(
+            lienzo,
+            "ENTER / ESPACIO / R: reintentar",
+            16.0,
+            ALTO as f32 - 34.0,
+            Color::new(1.0, 0.94, 0.82, 0.82),
+        );
+        Ok(true)
+    }
+
+    fn dibujar_flashback_especial(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        tiempo: f32,
+    ) -> GameResult {
+        if self.estado != EstadoJuego::Jugando {
+            return Ok(());
+        }
+        let Some((nivel, frase, inicio_ms)) = self.eventos.flashback_especial_actual(self.reloj_ms)
+        else {
+            return Ok(());
+        };
+        let edad = (self.reloj_ms - inicio_ms).max(0.0) as f32 / 1000.0;
+        let duracion = if nivel == 20 { 2.5 } else { 3.0 };
+        let mut fondo = MeshBuilder::new();
+        fondo.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
+            Color::BLACK,
+        )?;
+        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
+
+        if nivel == 20 {
+            let intensidad = (1.0 - edad / duracion).clamp(0.0, 1.0);
+            let alfa_flash = 0.82 * intensidad * (0.5 + 0.5 * (tiempo * 34.0).sin());
+            let mut efectos = MeshBuilder::new();
+            efectos.rectangle(
+                DrawMode::fill(),
+                graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
+                Color::new(1.0, 1.0, 1.0, alfa_flash),
+            )?;
+            let fotograma = (tiempo * 60.0) as u32;
+            for i in 0..22_u32 {
+                let semilla = fotograma
+                    .wrapping_mul(747_796_405)
+                    .wrapping_add(i.wrapping_mul(2_891_336_453));
+                let x = (semilla % ANCHO as u32) as f32;
+                let y = (semilla.rotate_left(13) % ALTO as u32) as f32;
+                let ancho = 2.0 + (semilla % 6) as f32;
+                let alto = 2.0 + (semilla.rotate_left(7) % 6) as f32;
+                efectos.rectangle(
+                    DrawMode::fill(),
+                    graphics::Rect::new(x, y, ancho, alto),
+                    Color::new(0.96, 0.96, 0.96, 0.31),
+                )?;
+            }
+            lienzo.draw(&Mesh::from_data(ctx, efectos.build()), DrawParam::new());
+        }
+
+        let tiempo_escritura = 1.25_f32.min(duracion * 0.55);
+        let cantidad = ((frase.chars().count() as f32 * (edad / tiempo_escritura).min(1.0))
+            as usize)
+            .min(frase.chars().count());
+        let mut caracteres: Vec<char> = frase.chars().take(cantidad).collect();
+        if cantidad > 0 && edad >= tiempo_escritura {
+            let intervalo = (tiempo * 13.0) as usize;
+            let indice = (intervalo.wrapping_mul(7).wrapping_add(3)) % cantidad;
+            if caracteres[indice] != ' ' {
+                caracteres[indice] = if intervalo % 2 == 0 { '▓' } else { '▒' };
+            }
+        }
+        let texto = caracteres.into_iter().collect::<String>();
+        let tamano = if nivel == 20 { 42.0 } else { 30.0 } * self.ajustes.escala_ui();
+        let jitter = if nivel == 20 { 12.0 } else { 3.0 };
+        let desplazamiento = Vec2::new(
+            jitter * (tiempo * if nivel == 20 { 45.0 } else { 40.0 }).sin(),
+            if nivel == 20 {
+                9.0 * (tiempo * 38.0).cos()
+            } else {
+                0.0
+            },
+        );
+        if nivel == 20 {
+            let mut sombra = self.recursos.texto(texto.clone(), tamano);
+            sombra.set_layout(TextLayout::center());
+            lienzo.draw(
+                &sombra,
+                DrawParam::new()
+                    .dest(
+                        Vec2::new(ANCHO as f32 / 2.0 + 6.0, ALTO as f32 / 2.0 + 7.0)
+                            + desplazamiento,
+                    )
+                    .color(Color::from_rgb(18, 18, 18)),
+            );
+        }
+        let mut texto_dibujado = self.recursos.texto(texto, tamano);
+        texto_dibujado.set_layout(TextLayout::center());
+        lienzo.draw(
+            &texto_dibujado,
+            DrawParam::new()
+                .dest(Vec2::new(ANCHO as f32 / 2.0, ALTO as f32 / 2.0) + desplazamiento)
+                .color(Color::WHITE),
+        );
+        Ok(())
+    }
+
     fn dibujar_hud(&self, lienzo: &mut Canvas, tiempo: f32) {
         let r = &self.recursos;
         let blanco = Color::from_rgb(255, 245, 255);
@@ -1131,19 +1344,22 @@ impl Juego {
         let escala_ui = self.ajustes.escala_ui();
         let texto_con_sombra = |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
             let texto = r.texto(contenido, tamano * escala_ui);
-            lienzo.draw(&texto, DrawParam::new().dest(pos + Vec2::new(2.0, 2.0)).color(sombra));
+            lienzo.draw(&texto, DrawParam::new().dest(pos + Vec2::new(2.0, 2.0)).color(sombra),
+                );
             lienzo.draw(&texto, DrawParam::new().dest(pos).color(color));
         };
 
         let titulo_nivel = if self.modo_infinito { format!("INFINITO · Nivel {}", self.nivel) } else { format!("Nivel {}", self.nivel) };
         texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(18.0, 14.0), blanco);
         if self.modo_infinito && self.estado != EstadoJuego::GameOver {
-            texto_con_sombra(lienzo, format!("Puntaje {}", self.puntaje), 22.0, Vec2::new(18.0, 44.0), Color::from_rgb(255, 220, 120));
+            texto_con_sombra(lienzo, format!("Puntaje {}", self.puntaje), 22.0, Vec2::new(18.0, 44.0), Color::from_rgb(255, 220, 120),
+            );
         }
 
         let dash_listo = self.jugador.dashes_disponibles > 0 && self.jugador.dash_enfriamiento <= 0;
         let color_dash = if dash_listo { Color::from_rgb(140, 255, 220) } else { Color::new(1.0, 1.0, 1.0, 0.35) };
-        texto_con_sombra(lienzo, "DASH [SHIFT]".to_string(), 18.0, Vec2::new(ANCHO as f32 - 150.0, 16.0), color_dash);
+        texto_con_sombra(lienzo, "DASH [SHIFT]".to_string(), 18.0, Vec2::new(ANCHO as f32 - 150.0, 16.0), color_dash,
+        );
 
         let combo_visible = if self.reloj_ms <= self.combo.expira_ms { self.combo.actual } else { 0 };
         if combo_visible >= 2 {
@@ -1161,30 +1377,38 @@ impl Juego {
             let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
             let mut texto = r.texto(format!("NIVEL {}", self.nivel), 48.0 * escala_ui);
             texto.set_layout(TextLayout::center());
-            lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 200.0)).color(con_alfa(blanco, alfa)));
+            lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 200.0)).color(con_alfa(blanco, alfa)),
+            );
             if self.resumen_combo > 0 && self.nivel > 1 {
-                let mut resumen = r.texto(format!("Mejor combo del nivel anterior: x{}", self.resumen_combo), 20.0 * escala_ui);
+                let mut resumen = r.texto(format!("Mejor combo del nivel anterior: x{}", self.resumen_combo), 20.0 * escala_ui,
+                );
                 resumen.set_layout(TextLayout::center());
-                lienzo.draw(&resumen, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 244.0)).color(con_alfa(blanco, alfa * 0.85)));
+                lienzo.draw(&resumen, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 244.0)).color(con_alfa(blanco, alfa * 0.85)),
+                );
             }
         }
     }
 
-    fn texto_centrado(&self, lienzo: &mut Canvas, contenido: impl Into<String>, tamano: f32, y: f32, color: Color) {
+    fn texto_centrado(&self, lienzo: &mut Canvas, contenido: impl Into<String>, tamano: f32, y: f32, color: Color,
+    ) {
         let mut texto = self.recursos.texto(contenido, tamano * self.ajustes.escala_ui());
         texto.set_layout(TextLayout::center());
-        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0 + 2.0, y + 2.0)).color(Color::new(0.0, 0.0, 0.0, 0.6)));
-        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, y)).color(color));
+        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0 + 2.0, y + 2.0)).color(Color::new(0.0, 0.0, 0.0, 0.6)),
+        );
+        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, y)).color(color),
+        );
     }
 
     fn velo(&self, ctx: &mut Context, lienzo: &mut Canvas, alfa: f32) -> GameResult {
         let mut malla = MeshBuilder::new();
-        malla.rectangle(DrawMode::fill(), graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32), Color::new(0.02, 0.0, 0.05, alfa))?;
+        malla.rectangle(DrawMode::fill(), graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32), Color::new(0.02, 0.0, 0.05, alfa),
+        )?;
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
         Ok(())
     }
 
-    fn dibujar_lista(&self, ctx: &mut Context, lienzo: &mut Canvas, opciones: &[(String, bool)], seleccion: usize, y0: f32) -> GameResult {
+    fn dibujar_lista(&self, ctx: &mut Context, lienzo: &mut Canvas, opciones: &[(String, bool)], seleccion: usize, y0: f32,
+    ) -> GameResult {
         let mut malla = MeshBuilder::new();
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let escala = self.ajustes.escala_ui();
@@ -1208,7 +1432,8 @@ impl Juego {
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
         for (i, (etiqueta, habilitada)) in opciones.iter().enumerate() {
             let color = if *habilitada { Color::WHITE } else { Color::new(1.0, 1.0, 1.0, 0.4) };
-            self.texto_centrado(lienzo, etiqueta.clone(), 22.0, y0 + i as f32 * 48.0 * escala, color);
+            self.texto_centrado(lienzo, etiqueta.clone(), 22.0, y0 + i as f32 * 48.0 * escala, color,
+            );
         }
         Ok(())
     }
@@ -1224,8 +1449,10 @@ impl Juego {
                 // Escala "cover": llena la pantalla conservando la proporción.
                 let (w, h) = (imagen.width() as f32, imagen.height() as f32);
                 let escala = (ANCHO as f32 / w).max(ALTO as f32 / h);
-                let destino = Vec2::new((ANCHO as f32 - w * escala) / 2.0, (ALTO as f32 - h * escala) / 2.0);
-                lienzo.draw(imagen, DrawParam::new().dest(destino).scale(Vec2::splat(escala)));
+                let destino = Vec2::new((ANCHO as f32 - w * escala) / 2.0, (ALTO as f32 - h * escala) / 2.0,
+                );
+                lienzo.draw(imagen, DrawParam::new().dest(destino).scale(Vec2::splat(escala)),
+                );
             }
             None => {
                 let mut fondo = MeshBuilder::new();
@@ -1251,15 +1478,19 @@ impl Juego {
             Color::from_rgb(220, 133, 255),
         )?;
         lienzo.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
-        self.texto_centrado(lienzo, "MR. PATI", 64.0, 80.0 + flotacion, Color::from_rgb(255, 230, 255));
+        self.texto_centrado(lienzo, "MR. PATI", 64.0, 80.0 + flotacion, Color::from_rgb(255, 230, 255),
+        );
 
         let opciones: Vec<(String, bool)> = self
             .opciones_menu()
             .into_iter()
             .map(|opcion| match opcion {
-                OpcionMenu::Continuar => (format!("Continuar historia (nivel {})", self.nivel_continuar), true),
+                OpcionMenu::Continuar => (format!("Continuar historia (nivel {})", self.nivel_continuar), true,
+                ),
                 OpcionMenu::NuevaHistoria => ("Nueva historia".to_string(), true),
-                OpcionMenu::Infinito if self.progreso.juego_completado => ("Modo infinito".to_string(), true),
+                OpcionMenu::Infinito if self.progreso.juego_completado => {
+                    ("Modo infinito".to_string(), true)
+                }
                 OpcionMenu::Infinito => ("Modo infinito (bloqueado)".to_string(), false),
                 OpcionMenu::Ajustes => ("Ajustes".to_string(), true),
                 OpcionMenu::Salir => ("Salir".to_string(), true),
@@ -1269,7 +1500,8 @@ impl Juego {
         self.dibujar_lista(ctx, lienzo, &opciones, seleccion, 220.0)?;
 
         if self.progreso.mejor_puntaje_infinito > 0 {
-            self.texto_centrado(lienzo, format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito), 18.0, 514.0, Color::from_rgb(255, 220, 120));
+            self.texto_centrado(lienzo, format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito), 18.0, 514.0, Color::from_rgb(255, 220, 120),
+            );
         }
         self.texto_centrado(
             lienzo,
@@ -1336,8 +1568,16 @@ impl EventHandler<GameError> for Juego {
                 if let Some(imagen) = self.eventos.imagen_game_over(self.reloj_ms) {
                     self.dibujar_imagen_evento(&mut lienzo, imagen, 1.0)?;
                 } else {
-                    self.velo(ctx, &mut lienzo, 0.55)?;
-                    self.texto_centrado(&mut lienzo, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110));
+                    let despertar = self.eventos.mostrar_despertar_game_over()
+                        && self.dibujar_despertar_carboncillo(
+                            ctx,
+                            &mut lienzo,
+                            (self.reloj_ms / 1000.0) as f32,
+                        )?;
+                    if !despertar {
+                        self.velo(ctx, &mut lienzo, 0.55)?;
+                    self.texto_centrado(&mut lienzo, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110),
+                        );
                     if self.modo_infinito {
                         self.texto_centrado(
                             &mut lienzo,
@@ -1348,23 +1588,31 @@ impl EventHandler<GameError> for Juego {
                         );
                     }
                     let pulso = 0.7 + 0.3 * ((self.reloj_ms / 1000.0) as f32 * 4.0).sin();
-                    self.texto_centrado(&mut lienzo, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso));
-                    self.texto_centrado(&mut lienzo, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7));
+                    self.texto_centrado(&mut lienzo, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso),
+                        );
+                    self.texto_centrado(&mut lienzo, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7),
+                        );
+                    }
                 }
             }
             EstadoJuego::Victoria => {
                 self.dibujar_partida(ctx, &mut lienzo)?;
                 self.velo(ctx, &mut lienzo, 0.7)?;
-                self.texto_centrado(&mut lienzo, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255));
-                self.texto_centrado(&mut lienzo, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220));
-                self.texto_centrado(&mut lienzo, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8));
+                self.texto_centrado(&mut lienzo, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255),
+                );
+                self.texto_centrado(&mut lienzo, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220),
+                );
+                self.texto_centrado(&mut lienzo, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8),
+                );
             }
         }
         lienzo.finish(ctx)
     }
 
-    fn key_down_event(&mut self, ctx: &mut Context, entrada: KeyInput, repetido: bool) -> GameResult {
-        let Some(tecla) = entrada.keycode else { return Ok(()) };
+    fn key_down_event(&mut self, ctx: &mut Context, entrada: KeyInput, repetido: bool,
+    ) -> GameResult {
+        let Some(tecla) = entrada.keycode else { return Ok(());
+        };
 
         if tecla == KeyCode::F11 && !repetido {
             self.pantalla_completa = !self.pantalla_completa;
@@ -1382,8 +1630,12 @@ impl EventHandler<GameError> for Juego {
                     self.seleccion_pausa = 0;
                     self.estado = EstadoJuego::Pausa;
                 }
-                KeyCode::Space | KeyCode::W | KeyCode::Up if !repetido => self.jugador.solicitar_salto(),
-                KeyCode::LShift | KeyCode::RShift | KeyCode::K if !repetido => self.jugador.solicitar_dash(&mut self.rng),
+                KeyCode::Space | KeyCode::W | KeyCode::Up if !repetido => {
+                    self.jugador.solicitar_salto()
+                }
+                KeyCode::LShift | KeyCode::RShift | KeyCode::K if !repetido => {
+                    self.jugador.solicitar_dash(&mut self.rng)
+                }
                 _ => {}
             },
             EstadoJuego::GameOver if !repetido => match tecla {

@@ -36,6 +36,7 @@ pub struct Recursos {
     fuente: Option<&'static str>,
     pub fondo_menu: Option<Image>,
     pub fondo_menu_victoria: Option<Image>,
+    pub retrato_carboncillo: Option<Image>,
     pub imagenes_evento: HashMap<u32, Image>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
     musica_baile: Option<Source>,
@@ -49,7 +50,12 @@ impl Recursos {
         let fuente = cargar_fuente(ctx);
         let fondo_menu = cargar_imagen(ctx, rutas::FONDO_MENU);
         let fondo_menu_victoria = cargar_imagen(ctx, rutas::FONDO_MENU_VICTORIA);
-        let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 18, 20, 21, 22, 23, 24, 25, 26]
+        let retrato_carboncillo = cargar_imagen(
+            ctx,
+            "/sprites/Me-enamore-del-carboncillo-_design-_desocupe-_dibujo.jpg",
+        );
+        let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 18, 20, 21, 22, 23, 24, 25, 26,
+        ]
             .into_iter()
             .filter_map(|id| {
                 let ruta = format!("/sprites/image{id}.gif");
@@ -97,6 +103,7 @@ impl Recursos {
             fuente,
             fondo_menu,
             fondo_menu_victoria,
+            retrato_carboncillo,
             imagenes_evento,
             efectos,
             musica_baile,
@@ -186,7 +193,8 @@ fn cargar_imagen(ctx: &mut Context, ruta: &str) -> Option<Image> {
 
 /// Genera un WAV PCM de 16 bits mono: tono con barrido de frecuencia,
 /// mezcla de ruido opcional, ataque corto (sin "clic") y caída lineal.
-fn sintetizar_wav(rng: &mut impl Rng, frecuencia: f32, duracion: f32, frecuencia_final: f32, ruido: f32) -> Vec<u8> {
+fn sintetizar_wav(rng: &mut impl Rng, frecuencia: f32, duracion: f32, frecuencia_final: f32, ruido: f32,
+) -> Vec<u8> {
     let cantidad = ((FRECUENCIA_MUESTREO as f32 * duracion) as usize).max(1);
     let ataque = ((FRECUENCIA_MUESTREO as f32 * 0.004) as usize).max(1);
     let mut muestras = Vec::with_capacity(cantidad);
@@ -234,7 +242,8 @@ pub struct Progreso {
 
 impl Default for Progreso {
     fn default() -> Self {
-        Self { nivel_guardado: 1, juego_completado: false, mejor_puntaje_infinito: 0 }
+        Self { nivel_guardado: 1, juego_completado: false, mejor_puntaje_infinito: 0,
+        }
     }
 }
 
@@ -256,12 +265,15 @@ impl Progreso {
     pub fn desde_texto(contenido: &str) -> Self {
         let mut progreso = Self::default();
         for linea in contenido.lines() {
-            let Some((clave, valor)) = linea.split_once('=') else { continue };
+            let Some((clave, valor)) = linea.split_once('=') else { continue;
+            };
             let valor = valor.trim();
             match clave.trim() {
                 "nivel_guardado" => progreso.nivel_guardado = valor.parse().unwrap_or(1).max(1),
                 "juego_completado" => progreso.juego_completado = valor == "true",
-                "mejor_puntaje_infinito" => progreso.mejor_puntaje_infinito = valor.parse().unwrap_or(0),
+                "mejor_puntaje_infinito" => {
+                    progreso.mejor_puntaje_infinito = valor.parse().unwrap_or(0)
+                }
                 _ => {}
             }
         }
@@ -288,7 +300,8 @@ mod pruebas {
 
     #[test]
     fn progreso_ida_y_vuelta() {
-        let progreso = Progreso { nivel_guardado: 17, juego_completado: true, mejor_puntaje_infinito: 4200 };
+        let progreso = Progreso { nivel_guardado: 17, juego_completado: true, mejor_puntaje_infinito: 4200,
+        };
         assert_eq!(Progreso::desde_texto(&progreso.a_texto()), progreso);
     }
 
