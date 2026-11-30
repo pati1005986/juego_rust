@@ -1,0 +1,1259 @@
+//! Máquina de estados del juego (Menú, Jugando, Pausa, GameOver, Victoria),
+//! curva de dificultad, generación procedural de niveles, combo, HUD e
+//! implementación de `EventHandler` de ggez.
+//!
+//! Bucle: ggez llama a `update` y `draw` una vez por fotograma de pantalla;
+//! dentro de `update` la física avanza con **paso fijo** de 1/60 s
+//! (`check_update_time`), desacoplada del render, igual que el acumulador de
+//! la versión Pygame. Toda la aleatoriedad sale de un único `StdRng`, así que
+//! con `--semilla` una partida es reproducible.
+
+use crate::assets::{Progreso, Recursos};
+use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
+use crate::physics::{
+    color_desde_hue, color_hsv, con_alfa, desaturar, Plataforma, Rectangulo,
+};
+use crate::player::{Agarre, EntradaJugador, Jugador, Sonido};
+use ggez::conf::FullscreenType;
+use ggez::event::EventHandler;
+use ggez::glam::Vec2;
+use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextLayout};
+use ggez::input::keyboard::{KeyCode, KeyInput};
+use ggez::{Context, GameError, GameResult};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
+// ---------------------------------------------------------------------------
+// Constantes
+// ---------------------------------------------------------------------------
+
+/// Resolución lógica: se escala a la ventana real al presentar.
+pub const ANCHO: i32 = 800;
+pub const ALTO: i32 = 600;
+/// Ritmo de la física (paso fijo).
+pub const FPS: u32 = 60;
+const DT: f32 = 1.0 / FPS as f32;
+const MS_POR_PASO: f64 = 1000.0 / FPS as f64;
+
+/// Centro del punto de aparición del jugador.
+pub const POS_SPAWN: Vec2 = Vec2::new(120.0, 235.0);
+const MARGEN_SALTO_SEGURO: i32 = 20;
+
+/// Hitos de progresión por nivel.
+pub const NIVEL_TRAMPAS: u32 = 10;
+pub const NIVEL_SALTOS_LARGOS: u32 = 17;
+pub const NIVEL_DESPERTAR: u32 = 30;
+pub const NIVEL_FINAL: u32 = 40;
+/// Nivel "estético" fijo del modo infinito (saturación y opacidad).
+const NIVEL_VISUAL_INFINITO: u32 = 1;
+
+const Y_MINIMA: i32 = 70;
+const Y_MAXIMA: i32 = ALTO - 50;
+const DURACION_COMBO_MS: f64 = 2000.0;
+const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
+const DURACION_CARTEL_NIVEL: i32 = 110;
+
+// ---------------------------------------------------------------------------
+// Curva de dificultad
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParametrosDificultad {
+    pub velocidad_jugador: f32,
+    pub gravedad_jugador: f32,
+    pub probabilidad_plataforma_movil: f32,
+    pub velocidad_enemigo_patrulla: f32,
+    pub velocidad_enemigo_persecucion: f32,
+    pub rango_deteccion_enemigo: f32,
+    /// Solo el modo infinito cambia el agarre del personaje.
+    pub agarre: Option<Agarre>,
+}
+
+/// Curva de la historia: sube hasta el nivel 30 y luego se relaja.
+pub fn parametros_dificultad(nivel: u32) -> ParametrosDificultad {
+    let nivel = nivel.max(1) as i64;
+    let (progreso, factor) = if nivel <= 30 {
+        let progreso = (nivel - 1).min((1.0 + (nivel - 1) as f64 * 0.45) as i64);
+        (progreso as f32, 1.0)
+    } else {
+        (0.0, (1.0 - (nivel - 30) as f32 * 0.06).max(0.5))
+    };
+    ParametrosDificultad {
+        velocidad_jugador: ((8.0 + progreso * 0.12) * factor).min(9.0),
+        gravedad_jugador: ((0.7 + progreso * 0.018) * factor).min(1.0),
+        probabilidad_plataforma_movil: ((0.25 + progreso * 0.015) * factor).min(0.65),
+        velocidad_enemigo_patrulla: ((2.0 + progreso * 0.04) * factor).min(3.4),
+        velocidad_enemigo_persecucion: ((3.5 + progreso * 0.06) * factor).min(5.2),
+        rango_deteccion_enemigo: ((240.0 + progreso * 4.0) * factor).min(340.0),
+        agarre: None,
+    }
+}
+
+/// Va de `base` hacia `limite` sin alcanzarlo (`k` = lentitud).
+fn tiende(progreso: f32, base: f32, limite: f32, k: f32) -> f32 {
+    limite - (limite - base) * (-progreso / k).exp()
+}
+
+/// Crecimiento logarítmico sin techo duro.
+fn crece(progreso: f32, base: f32, escala: f32, k: f32) -> f32 {
+    base + escala * (progreso / k).ln_1p()
+}
+
+/// Curva frenética del modo infinito: más energía, menos agarre.
+pub fn parametros_dificultad_infinito(nivel: u32) -> ParametrosDificultad {
+    let p = nivel.saturating_sub(1) as f32;
+    ParametrosDificultad {
+        velocidad_jugador: tiende(p, 8.0, 15.0, 35.0),
+        gravedad_jugador: 0.7,
+        probabilidad_plataforma_movil: tiende(p, 0.25, 0.85, 40.0),
+        velocidad_enemigo_patrulla: crece(p, 2.0, 1.4, 20.0),
+        velocidad_enemigo_persecucion: crece(p, 3.5, 2.4, 20.0),
+        rango_deteccion_enemigo: tiende(p, 240.0, 480.0, 40.0),
+        agarre: Some(Agarre {
+            aceleracion_suelo: tiende(p, 1.15, 1.9, 40.0),
+            friccion_suelo: tiende(p, 0.95, 0.22, 30.0),
+            factor_giro: tiende(p, 1.8, 1.0, 40.0),
+            aceleracion_aire: tiende(p, 0.65, 0.85, 40.0),
+            friccion_aire: tiende(p, 0.25, 0.08, 40.0),
+            deriva: crece(p, 0.0, 0.16, 25.0).min(0.5),
+        }),
+    }
+}
+
+fn parametros(nivel: u32, modo_infinito: bool) -> ParametrosDificultad {
+    if modo_infinito {
+        parametros_dificultad_infinito(nivel)
+    } else {
+        parametros_dificultad(nivel)
+    }
+}
+
+/// Aumenta el ritmo del jugador sin hacer bruscos los primeros niveles.
+fn ajustar_dificultad_jugador(jugador: &mut Jugador, nivel: u32, modo_infinito: bool) {
+    let p = parametros(nivel, modo_infinito);
+    jugador.velocidad = p.velocidad_jugador;
+    jugador.gravedad = p.gravedad_jugador;
+    jugador.aplicar_agarre(p.agarre.as_ref());
+    jugador.actualizar_nivel(nivel);
+}
+
+/// Oscurecimiento acumulado por nivel (0-255).
+fn opacidad_nivel(nivel: u32) -> u8 {
+    (nivel * 3).min(40) as u8
+}
+
+/// Pérdida de color por nivel; desde el 30 conserva tonos apagados.
+fn saturacion_nivel(nivel: u32) -> f32 {
+    if nivel >= 30 {
+        0.55
+    } else {
+        (nivel as f32 / 12.0).min(1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generación de niveles
+// ---------------------------------------------------------------------------
+
+/// Un nivel recién generado.
+pub struct Nivel {
+    pub plataformas: Vec<Plataforma>,
+    pub hue_fondo: f32,
+    pub hue_jugador: f32,
+    pub entidades: Vec<Entidad>,
+}
+
+/// Enemigos y trampas existen hasta el nivel 30 (siempre en infinito).
+fn hay_peligros(nivel: u32, modo_infinito: bool) -> bool {
+    modo_infinito || nivel < NIVEL_DESPERTAR
+}
+
+fn limitar_y(y: i32) -> i32 {
+    y.clamp(Y_MINIMA, Y_MAXIMA)
+}
+
+/// (cantidad de plataformas, rango de distancia X, rango de desnivel Y).
+fn diseno_por_nivel(rng: &mut impl Rng, nivel: u32) -> (usize, (i32, i32), (i32, i32)) {
+    if nivel >= NIVEL_SALTOS_LARGOS {
+        (rng.gen_range(5..=7), (95, 165), (-150, 150))
+    } else if nivel >= NIVEL_TRAMPAS {
+        (rng.gen_range(8..=12), (35, 90), (-125, 110))
+    } else {
+        (rng.gen_range(7..=10), (25, 70), (-85, 75))
+    }
+}
+
+/// Altura que el jugador puede alcanzar desde la plataforma guía.
+fn siguiente_y(rng: &mut impl Rng, arriba_guia: i32, desnivel: (i32, i32), alcanzable: i32) -> i32 {
+    for _ in 0..1000 {
+        let y = limitar_y(arriba_guia + rng.gen_range(desnivel.0..=desnivel.1));
+        if arriba_guia - y <= alcanzable {
+            return y;
+        }
+    }
+    limitar_y(arriba_guia)
+}
+
+fn crear_plataforma_opcional(
+    rng: &mut impl Rng,
+    x: i32,
+    y: i32,
+    nivel: u32,
+    modo_infinito: bool,
+    prob_movil: f32,
+) -> Plataforma {
+    let x_opcional = x + rng.gen_range(-35..=35);
+    let y_opcional = limitar_y(y + rng.gen_range(-145..=145));
+    let ancho = rng.gen_range(45..=95);
+    let falso = nivel < NIVEL_SALTOS_LARGOS && rng.gen::<f32>() < 0.30;
+    let hue = rng.gen::<f32>();
+    let es_trampa = hay_peligros(nivel, modo_infinito) && (falso || rng.gen::<f32>() < 0.20);
+    Plataforma::nueva(rng, x_opcional, y_opcional, ancho, 20, hue, es_trampa, prob_movil)
+}
+
+fn crear_plataformas(rng: &mut impl Rng, nivel: u32, modo_infinito: bool, p: &ParametrosDificultad) -> Vec<Plataforma> {
+    let prob_movil = p.probabilidad_plataforma_movil;
+    let hue = rng.gen::<f32>();
+    let mut plataformas = vec![Plataforma::nueva(rng, 50, 300, 150, 20, hue, false, prob_movil)];
+    let mut guia = plataformas[0].rect;
+
+    let (cantidad, distancia_x, desnivel) = diseno_por_nivel(rng, nivel);
+    let alcanzable = (Jugador::altura_maxima_salto(p.gravedad_jugador) - MARGEN_SALTO_SEGURO).max(0);
+
+    for indice in 0..cantidad {
+        let ancho = if nivel >= NIVEL_TRAMPAS { rng.gen_range(50..=115) } else { rng.gen_range(65..=135) };
+        let x = guia.derecha() + rng.gen_range(distancia_x.0..=distancia_x.1);
+        let y = siguiente_y(rng, guia.arriba(), desnivel, alcanzable);
+        let es_trampa = nivel >= NIVEL_TRAMPAS && hay_peligros(nivel, modo_infinito) && rng.gen::<f32>() < 0.28;
+        let hue = rng.gen::<f32>();
+        let nueva = Plataforma::nueva(rng, x, y, ancho, 20, hue, es_trampa, prob_movil);
+        guia = nueva.rect;
+        plataformas.push(nueva);
+
+        // Las rutas opcionales no reemplazan la ruta principal.
+        if nivel >= NIVEL_TRAMPAS && indice % 2 == 1 && rng.gen::<f32>() < 0.65 {
+            plataformas.push(crear_plataforma_opcional(rng, x, y, nivel, modo_infinito, prob_movil));
+        }
+    }
+    plataformas
+}
+
+/// El clon debe caber sobre la plataforma sin chocar al aparecer.
+fn posicion_segura_perseguidor(indice: usize, plataformas: &[Plataforma]) -> bool {
+    let p = &plataformas[indice];
+    let rect = Rectangulo::nuevo(p.rect.derecha() - 40, p.rect_colision().arriba() - 70, 40, 70);
+    !plataformas.iter().enumerate().any(|(i, otra)| i != indice && rect.colisiona(&otra.rect))
+}
+
+fn crear_plataforma_perseguidor(rng: &mut impl Rng, plataformas: &[Plataforma]) -> Option<Plataforma> {
+    let mut alturas = vec![300];
+    for desplazamiento in (20..ALTO).step_by(20) {
+        alturas.extend([300 - desplazamiento, 300 + desplazamiento]);
+    }
+    let mut x = ANCHO - 200;
+    while x > ANCHO / 2 - 1 {
+        for &y in &alturas {
+            if !(70..=ALTO - 20).contains(&y) {
+                continue;
+            }
+            let superficie = Rectangulo::nuevo(x, y, 180, 20);
+            let aparicion = Rectangulo::nuevo(x + 140, y - 70, 40, 70);
+            if plataformas.iter().any(|p| superficie.colisiona(&p.rect) || aparicion.colisiona(&p.rect)) {
+                continue;
+            }
+            let hue = rng.gen::<f32>();
+            return Some(Plataforma::nueva(rng, x, y, 180, 20, hue, false, 0.0));
+        }
+        x -= 20;
+    }
+    None
+}
+
+/// Crea un nivel: plataformas alcanzables, colores base y enemigos.
+pub fn generar_nivel(rng: &mut impl Rng, nivel: u32, modo_infinito: bool) -> Nivel {
+    let p = parametros(nivel, modo_infinito);
+    let mut plataformas = crear_plataformas(rng, nivel, modo_infinito, &p);
+    let hue_fondo = rng.gen::<f32>();
+    let hue_jugador = rng.gen::<f32>();
+    let mut entidades = if hay_peligros(nivel, modo_infinito) {
+        generar_entidades(
+            rng,
+            nivel,
+            &plataformas,
+            POS_SPAWN,
+            p.velocidad_enemigo_patrulla,
+            p.velocidad_enemigo_persecucion,
+            p.rango_deteccion_enemigo,
+            if modo_infinito { 6 } else { 4 },
+        )
+    } else {
+        Vec::new()
+    };
+
+    if nivel >= NIVEL_DESPERTAR {
+        let mut candidatas: Vec<usize> = (0..plataformas.len())
+            .filter(|&i| {
+                let pl = &plataformas[i];
+                !pl.es_trampa
+                    && pl.rect.ancho >= 140
+                    && pl.rect.centro_x() >= ANCHO / 2
+                    && pl.rect.arriba() >= 70
+                    && pl.rect.derecha() <= ANCHO
+                    && pl.patron_movimiento.is_none()
+                    && posicion_segura_perseguidor(i, &plataformas)
+            })
+            .collect();
+        if candidatas.is_empty() {
+            if let Some(segura) = crear_plataforma_perseguidor(rng, &plataformas) {
+                plataformas.push(segura);
+                candidatas.push(plataformas.len() - 1);
+            }
+        }
+        if let Some(&indice) = candidatas.iter().max_by_key(|&&i| plataformas[i].rect.centro_x()) {
+            entidades.push(crear_perseguidor(rng, &plataformas, indice, POS_SPAWN));
+        }
+    }
+    Nivel { plataformas, hue_fondo, hue_jugador, entidades }
+}
+
+fn crear_jugador(rng: &mut impl Rng, hue_jugador: f32) -> Jugador {
+    let mut jugador = Jugador::nuevo(rng, POS_SPAWN.x as i32, POS_SPAWN.y as i32, color_desde_hue(hue_jugador), true);
+    jugador.rect.fijar_centro(POS_SPAWN.x as i32, POS_SPAWN.y as i32);
+    jugador
+}
+
+// ---------------------------------------------------------------------------
+// Combo de trucos
+// ---------------------------------------------------------------------------
+
+/// Saltos aéreos, dashes y enemigos derrotados encadenados.
+#[derive(Debug, Default, Clone)]
+struct Combo {
+    actual: u32,
+    mejor_nivel: u32,
+    expira_ms: f64,
+}
+
+impl Combo {
+    fn reiniciar(&mut self) {
+        *self = Self::default();
+    }
+
+    fn registrar(&mut self, ahora_ms: f64) {
+        if ahora_ms > self.expira_ms {
+            self.actual = 0;
+        }
+        self.actual += 1;
+        self.mejor_nivel = self.mejor_nivel.max(self.actual);
+        self.expira_ms = ahora_ms + DURACION_COMBO_MS;
+    }
+
+    fn actualizar(&mut self, ahora_ms: f64) {
+        if self.actual > 0 && ahora_ms > self.expira_ms {
+            self.actual = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Estado del juego
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoJuego {
+    Menu,
+    Jugando,
+    Pausa,
+    GameOver,
+    Victoria,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpcionMenu {
+    Continuar,
+    NuevaHistoria,
+    Infinito,
+    Salir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpcionPausa {
+    Continuar,
+    Menu,
+    Salir,
+}
+
+const OPCIONES_PAUSA: [OpcionPausa; 3] = [OpcionPausa::Continuar, OpcionPausa::Menu, OpcionPausa::Salir];
+
+/// Forma abstracta que flota en el fondo.
+#[derive(Debug, Clone, Copy)]
+struct ParticulaAbstracta {
+    posicion: Vec2,
+    velocidad: Vec2,
+    radio: f32,
+    hue: f32,
+    fase: f32,
+}
+
+pub struct Juego {
+    estado: EstadoJuego,
+    recursos: Recursos,
+    progreso: Progreso,
+    /// El guardado necesita el `Context`: se marca y se escribe en `update`.
+    progreso_pendiente: bool,
+    rng: StdRng,
+
+    // --- Partida ---
+    jugador: Jugador,
+    plataformas: Vec<Plataforma>,
+    entidades: Vec<Entidad>,
+    nivel: u32,
+    nivel_continuar: u32,
+    modo_infinito: bool,
+    puntaje: u64,
+    combo: Combo,
+    resumen_combo: u32,
+    hue_fondo: f32,
+    particulas_fondo: Vec<ParticulaAbstracta>,
+
+    // --- Tiempo y efectos ---
+    reloj_ms: f64,
+    intensidad_shake: f32,
+    alerta_enemigos: f32,
+    cartel_nivel: i32,
+    entrada: EntradaJugador,
+    sonidos_pendientes: Vec<Sonido>,
+    ultimo_toque_abajo_ms: Option<f64>,
+    baile_activo: bool,
+
+    // --- Menús ---
+    seleccion_menu: usize,
+    seleccion_pausa: usize,
+    pantalla_completa: bool,
+}
+
+impl Juego {
+    pub fn nuevo(ctx: &mut Context, nivel_inicial: Option<u32>, semilla: Option<u64>) -> GameResult<Self> {
+        let mut rng = match semilla {
+            Some(s) => StdRng::seed_from_u64(s),
+            None => StdRng::from_entropy(),
+        };
+        let recursos = Recursos::cargar(ctx);
+        let progreso = Progreso::cargar(ctx);
+        let nivel_continuar = nivel_inicial.unwrap_or(progreso.nivel_guardado).max(1);
+
+        // Un nivel de fondo para que el menú no arranque vacío.
+        let nivel = generar_nivel(&mut rng, 1, false);
+        let jugador = crear_jugador(&mut rng, nivel.hue_jugador);
+        let particulas_fondo = (0..12)
+            .map(|_| ParticulaAbstracta {
+                posicion: Vec2::new(rng.gen_range(0.0..ANCHO as f32), rng.gen_range(0.0..ALTO as f32)),
+                velocidad: Vec2::new(rng.gen_range(-12.0..12.0), rng.gen_range(-8.0..8.0)),
+                radio: rng.gen_range(18.0..70.0),
+                hue: rng.gen(),
+                fase: rng.gen_range(0.0..std::f32::consts::TAU),
+            })
+            .collect();
+
+        Ok(Self {
+            estado: EstadoJuego::Menu,
+            recursos,
+            progreso,
+            progreso_pendiente: false,
+            rng,
+            jugador,
+            plataformas: nivel.plataformas,
+            entidades: nivel.entidades,
+            nivel: 1,
+            nivel_continuar,
+            modo_infinito: false,
+            puntaje: 0,
+            combo: Combo::default(),
+            resumen_combo: 0,
+            hue_fondo: nivel.hue_fondo,
+            particulas_fondo,
+            reloj_ms: 0.0,
+            intensidad_shake: 0.0,
+            alerta_enemigos: 0.0,
+            cartel_nivel: 0,
+            entrada: EntradaJugador::default(),
+            sonidos_pendientes: Vec::new(),
+            ultimo_toque_abajo_ms: None,
+            baile_activo: false,
+            seleccion_menu: 0,
+            seleccion_pausa: 0,
+            pantalla_completa: false,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Partidas y progreso
+    // ------------------------------------------------------------------
+
+    fn opciones_menu(&self) -> Vec<OpcionMenu> {
+        let mut opciones = Vec::with_capacity(4);
+        if self.nivel_continuar > 1 {
+            opciones.push(OpcionMenu::Continuar);
+        }
+        opciones.push(OpcionMenu::NuevaHistoria);
+        opciones.push(OpcionMenu::Infinito);
+        opciones.push(OpcionMenu::Salir);
+        opciones
+    }
+
+    fn iniciar_partida(&mut self, nivel: u32, modo_infinito: bool) {
+        self.nivel = nivel.max(1);
+        self.modo_infinito = modo_infinito;
+        self.puntaje = 0;
+        self.combo.reiniciar();
+        let generado = generar_nivel(&mut self.rng, self.nivel, modo_infinito);
+        self.jugador = crear_jugador(&mut self.rng, generado.hue_jugador);
+        self.cargar_nivel(generado);
+        self.jugador.fijar_euforico(modo_infinito);
+        ajustar_dificultad_jugador(&mut self.jugador, self.nivel, modo_infinito);
+        self.intensidad_shake = 0.0;
+        self.alerta_enemigos = 0.0;
+        self.cartel_nivel = DURACION_CARTEL_NIVEL;
+        self.estado = EstadoJuego::Jugando;
+        self.guardar_nivel_historia(self.nivel);
+    }
+
+    fn cargar_nivel(&mut self, nivel: Nivel) {
+        self.plataformas = nivel.plataformas;
+        self.entidades = nivel.entidades;
+        self.hue_fondo = nivel.hue_fondo;
+        self.jugador.color = color_desde_hue(nivel.hue_jugador);
+    }
+
+    /// Solo la historia guarda el nivel; el infinito no altera el progreso.
+    fn guardar_nivel_historia(&mut self, nivel: u32) {
+        if self.modo_infinito {
+            return;
+        }
+        self.nivel_continuar = nivel.max(1);
+        if self.progreso.nivel_guardado != self.nivel_continuar {
+            self.progreso.nivel_guardado = self.nivel_continuar;
+            self.guardar_progreso();
+        }
+    }
+
+    fn guardar_progreso(&mut self) {
+        self.progreso_pendiente = true;
+    }
+
+    // ------------------------------------------------------------------
+    // Física (un paso fijo)
+    // ------------------------------------------------------------------
+
+    fn paso_fisica(&mut self) {
+        self.reloj_ms += MS_POR_PASO;
+        self.decaer_efectos();
+        if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
+            self.cartel_nivel -= 1;
+        }
+
+        match self.estado {
+            EstadoJuego::Jugando => {
+                self.actualizar_jugando();
+                if self.estado == EstadoJuego::Jugando {
+                    for plataforma in &mut self.plataformas {
+                        plataforma.actualizar(DT);
+                    }
+                }
+            }
+            EstadoJuego::GameOver => self.actualizar_game_over(),
+            _ => {}
+        }
+        if matches!(self.estado, EstadoJuego::Jugando | EstadoJuego::GameOver | EstadoJuego::Menu) {
+            for p in &mut self.particulas_fondo {
+                p.posicion += p.velocidad * DT;
+                let margen = p.radio;
+                if p.posicion.x < -margen {
+                    p.posicion.x = ANCHO as f32 + margen;
+                } else if p.posicion.x > ANCHO as f32 + margen {
+                    p.posicion.x = -margen;
+                }
+                if p.posicion.y < -margen {
+                    p.posicion.y = ALTO as f32 + margen;
+                } else if p.posicion.y > ALTO as f32 + margen {
+                    p.posicion.y = -margen;
+                }
+            }
+        }
+        self.combo.actualizar(self.reloj_ms);
+        self.recoger_sonidos();
+    }
+
+    fn decaer_efectos(&mut self) {
+        self.intensidad_shake *= 0.82;
+        if self.intensidad_shake < 0.05 {
+            self.intensidad_shake = 0.0;
+        }
+        self.alerta_enemigos *= 0.9;
+        if self.alerta_enemigos < 0.02 {
+            self.alerta_enemigos = 0.0;
+        }
+    }
+
+    fn recoger_sonidos(&mut self) {
+        self.sonidos_pendientes.append(&mut self.jugador.sonidos);
+        for entidad in &mut self.entidades {
+            entidad.tomar_sonidos(&mut self.sonidos_pendientes);
+        }
+    }
+
+    fn actualizar_jugando(&mut self) {
+        let ahora = self.reloj_ms;
+        let en_aire_antes = !self.jugador.en_suelo;
+        let dash_activo = self.jugador.dash_restante > 0;
+
+        self.jugador.mover(&self.plataformas, self.entrada, &mut self.rng);
+        if let Some((indice, intensidad)) = self.jugador.aterrizaje_reciente.take() {
+            if let Some(plataforma) = self.plataformas.get_mut(indice) {
+                plataforma.notificar_aterrizaje(&mut self.rng, intensidad);
+            }
+        }
+        if std::mem::take(&mut self.jugador.doble_salto_ejecutado) {
+            self.combo.registrar(ahora);
+        }
+        if std::mem::take(&mut self.jugador.dash_ejecutado_este_frame) {
+            self.combo.registrar(ahora);
+        }
+
+        self.mover_enemigos();
+
+        if self.entidades.iter().any(Entidad::agarre_expirado) {
+            if self.jugador.rect.centro_x() >= ANCHO {
+                self.pasar_al_siguiente_nivel();
+            } else {
+                self.iniciar_game_over();
+            }
+            return;
+        }
+
+        if self.jugador.en_suelo && en_aire_antes {
+            self.intensidad_shake = self.intensidad_shake.max(3.5);
+        }
+
+        self.comprobar_trampa();
+
+        if self.estado == EstadoJuego::Jugando {
+            for indice in 0..self.entidades.len() {
+                let entidad = &mut self.entidades[indice];
+                if !entidad.activa() || !entidad.rect().colisiona(&self.jugador.rect) {
+                    continue;
+                }
+                if entidad.agarrar_jugador(&mut self.jugador, self.modo_infinito) == Some(true) {
+                    continue;
+                }
+                if self.modo_infinito {
+                    let direccion = if entidad.rect().centro_x() >= self.jugador.rect.centro_x() { 1 } else { -1 };
+                    if entidad.derrotar(direccion) {
+                        self.combo.registrar(ahora);
+                        self.intensidad_shake = self.intensidad_shake.max(5.0);
+                    }
+                } else if !dash_activo {
+                    self.iniciar_game_over();
+                    break;
+                }
+            }
+        }
+        if self.estado != EstadoJuego::Jugando {
+            return;
+        }
+
+        let rect = self.jugador.rect;
+        if rect.centro_x() >= ANCHO {
+            self.pasar_al_siguiente_nivel();
+        } else if rect.arriba() > ALTO || rect.derecha() < 0 {
+            self.iniciar_game_over();
+        }
+    }
+
+    fn mover_enemigos(&mut self) {
+        for entidad in &mut self.entidades {
+            entidad.mover(&self.plataformas, &mut self.jugador, &mut self.rng);
+        }
+        let mut powerups = 0;
+        for entidad in &mut self.entidades {
+            if entidad.tomar_powerup() {
+                powerups += 1;
+            }
+        }
+        for _ in 0..powerups {
+            self.combo.registrar(self.reloj_ms);
+            self.intensidad_shake = self.intensidad_shake.max(5.0);
+        }
+        // Las entidades inactivas se descartan, pero sus sonidos no.
+        for entidad in self.entidades.iter_mut().filter(|e| !e.activa()) {
+            entidad.tomar_sonidos(&mut self.sonidos_pendientes);
+        }
+        self.entidades.retain(Entidad::activa);
+        let alerta = self.entidades.iter().map(Entidad::nivel_alerta).fold(0.0_f32, f32::max);
+        self.alerta_enemigos = self.alerta_enemigos.max(alerta);
+        if self.alerta_enemigos > 0.0 {
+            self.intensidad_shake = self.intensidad_shake.max(self.alerta_enemigos * 2.2);
+        }
+    }
+
+    fn comprobar_trampa(&mut self) {
+        let Some(indice) = self.jugador.plataforma_actual else { return };
+        if !self.jugador.en_suelo || !self.plataformas[indice].es_trampa {
+            return;
+        }
+        self.plataformas[indice].activar_trampa();
+        if self.plataformas[indice].lista_para_caer() {
+            self.jugador.iniciar_engullido(indice);
+            self.iniciar_game_over();
+        } else {
+            self.intensidad_shake = self.intensidad_shake.max(2.0);
+        }
+    }
+
+    fn iniciar_game_over(&mut self) {
+        for entidad in &mut self.entidades {
+            entidad.soltar_jugador(&mut self.jugador);
+        }
+        self.intensidad_shake = 9.0;
+        self.combo.reiniciar();
+        self.estado = EstadoJuego::GameOver;
+        // En la historia, perder devuelve al nivel 1 (como el original).
+        self.guardar_nivel_historia(1);
+    }
+
+    fn actualizar_game_over(&mut self) {
+        for plataforma in &mut self.plataformas {
+            plataforma.actualizar(DT);
+        }
+        if self.jugador.muriendo {
+            self.jugador.actualizar_engullido(&self.plataformas);
+        } else if self.plataformas.iter().any(|p| p.trampa_activada) {
+            self.jugador.rect.y += 3;
+        }
+    }
+
+    fn pasar_al_siguiente_nivel(&mut self) {
+        self.resumen_combo = self.combo.mejor_nivel;
+        if self.modo_infinito {
+            self.puntaje += self.nivel as u64 * 100 + self.combo.mejor_nivel as u64 * 25;
+            if self.puntaje > self.progreso.mejor_puntaje_infinito {
+                self.progreso.mejor_puntaje_infinito = self.puntaje;
+                self.guardar_progreso();
+            }
+        }
+        self.combo.mejor_nivel = 0;
+        for entidad in &mut self.entidades {
+            entidad.soltar_jugador(&mut self.jugador);
+        }
+        self.nivel += 1;
+
+        if !self.modo_infinito && self.nivel >= NIVEL_FINAL {
+            self.nivel = NIVEL_FINAL;
+            self.estado = EstadoJuego::Victoria;
+            self.progreso.juego_completado = true;
+            self.progreso.nivel_guardado = 1;
+            self.nivel_continuar = 1;
+            self.guardar_progreso();
+            return;
+        }
+
+        let generado = generar_nivel(&mut self.rng, self.nivel, self.modo_infinito);
+        self.cargar_nivel(generado);
+        self.jugador.reiniciar_movimiento();
+        ajustar_dificultad_jugador(&mut self.jugador, self.nivel, self.modo_infinito);
+        // Aparece de pie sobre la primera plataforma (la transición
+        // cinematográfica del original se resume en un cartel de nivel).
+        let suelo = self.plataformas[0].rect_colision();
+        self.jugador.rect.fijar_centro_x(POS_SPAWN.x as i32);
+        self.jugador.rect.fijar_abajo(suelo.arriba());
+        self.jugador.en_suelo = true;
+        self.jugador.plataforma_actual = Some(0);
+        self.cartel_nivel = DURACION_CARTEL_NIVEL;
+        self.intensidad_shake = self.intensidad_shake.max(4.0);
+        self.guardar_nivel_historia(self.nivel);
+    }
+
+    fn nivel_estetico(&self) -> u32 {
+        if self.modo_infinito {
+            NIVEL_VISUAL_INFINITO
+        } else {
+            self.nivel
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Entrada
+    // ------------------------------------------------------------------
+
+    fn leer_entrada(ctx: &Context) -> EntradaJugador {
+        let k = &ctx.keyboard;
+        EntradaJugador {
+            izquierda: k.is_key_pressed(KeyCode::A) || k.is_key_pressed(KeyCode::Left),
+            derecha: k.is_key_pressed(KeyCode::D) || k.is_key_pressed(KeyCode::Right),
+            abajo: k.is_key_pressed(KeyCode::S) || k.is_key_pressed(KeyCode::Down),
+            salto_mantenido: k.is_key_pressed(KeyCode::Space)
+                || k.is_key_pressed(KeyCode::W)
+                || k.is_key_pressed(KeyCode::Up),
+        }
+    }
+
+    fn tecla_menu(&mut self, ctx: &mut Context, tecla: KeyCode) {
+        let opciones = self.opciones_menu();
+        self.seleccion_menu = self.seleccion_menu.min(opciones.len() - 1);
+        match tecla {
+            KeyCode::Up | KeyCode::W => {
+                self.seleccion_menu = (self.seleccion_menu + opciones.len() - 1) % opciones.len();
+            }
+            KeyCode::Down | KeyCode::S => self.seleccion_menu = (self.seleccion_menu + 1) % opciones.len(),
+            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => match opciones[self.seleccion_menu] {
+                OpcionMenu::Continuar => self.iniciar_partida(self.nivel_continuar, false),
+                OpcionMenu::NuevaHistoria => {
+                    self.modo_infinito = false;
+                    self.iniciar_partida(1, false);
+                }
+                OpcionMenu::Infinito if self.progreso.juego_completado => self.iniciar_partida(1, true),
+                OpcionMenu::Infinito => self.intensidad_shake = 4.0,
+                OpcionMenu::Salir => ctx.request_quit(),
+            },
+            KeyCode::Escape => ctx.request_quit(),
+            _ => {}
+        }
+    }
+
+    fn tecla_pausa(&mut self, ctx: &mut Context, tecla: KeyCode) {
+        let n = OPCIONES_PAUSA.len();
+        match tecla {
+            KeyCode::Escape => self.estado = EstadoJuego::Jugando,
+            KeyCode::Up | KeyCode::W => self.seleccion_pausa = (self.seleccion_pausa + n - 1) % n,
+            KeyCode::Down | KeyCode::S => self.seleccion_pausa = (self.seleccion_pausa + 1) % n,
+            KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => match OPCIONES_PAUSA[self.seleccion_pausa] {
+                OpcionPausa::Continuar => self.estado = EstadoJuego::Jugando,
+                OpcionPausa::Menu => self.volver_al_menu(),
+                OpcionPausa::Salir => ctx.request_quit(),
+            },
+            _ => {}
+        }
+    }
+
+    fn volver_al_menu(&mut self) {
+        for entidad in &mut self.entidades {
+            entidad.soltar_jugador(&mut self.jugador);
+        }
+        self.estado = EstadoJuego::Menu;
+        self.seleccion_menu = 0;
+    }
+
+    /// Doble toque de "abajo" con un personaje morado en el modo infinito.
+    fn procesar_baile_morado(&mut self, ctx: &mut Context, tecla: KeyCode, repetido: bool) {
+        let activo = self.estado == EstadoJuego::Jugando && self.modo_infinito && self.jugador.es_morado();
+        if !activo || repetido || !matches!(tecla, KeyCode::S | KeyCode::Down) {
+            return;
+        }
+        let ahora = self.reloj_ms;
+        match self.ultimo_toque_abajo_ms {
+            Some(anterior) if ahora - anterior <= VENTANA_DOBLE_TOQUE_ABAJO_MS => {
+                self.recursos.iniciar_baile(ctx);
+                self.baile_activo = true;
+                self.ultimo_toque_abajo_ms = None;
+            }
+            _ => self.ultimo_toque_abajo_ms = Some(ahora),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Render
+    // ------------------------------------------------------------------
+
+    fn dibujar_fondo(&self, malla: &mut MeshBuilder, tiempo: f32, gris: f32) -> GameResult {
+        // Degradado vertical en bandas a partir del matiz del nivel.
+        let bandas = 16;
+        let alto_banda = ALTO as f32 / bandas as f32;
+        for i in 0..bandas {
+            let t = i as f32 / (bandas - 1) as f32;
+            let color = color_hsv(self.hue_fondo + t * 0.08, 0.55 - t * 0.15, 0.42 - t * 0.28);
+            malla.rectangle(
+                DrawMode::fill(),
+                graphics::Rect::new(0.0, i as f32 * alto_banda, ANCHO as f32, alto_banda + 1.0),
+                desaturar(color, gris),
+            )?;
+        }
+        for p in &self.particulas_fondo {
+            let pulso = 0.5 + 0.5 * (tiempo * 0.6 + p.fase).sin();
+            let color = desaturar(color_hsv(self.hue_fondo + p.hue * 0.3, 0.5, 0.9), gris);
+            malla.circle(DrawMode::fill(), p.posicion, p.radio * (0.85 + 0.15 * pulso), 1.0, con_alfa(color, 0.05 + 0.04 * pulso))?;
+        }
+        Ok(())
+    }
+
+    fn dibujar_partida(&self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
+        let tiempo = (self.reloj_ms / 1000.0) as f32;
+        let nivel_visual = self.nivel_estetico();
+        let gris = saturacion_nivel(nivel_visual);
+
+        // Sacudida de cámara: un desplazamiento aleatorio de todo el mundo.
+        let mut rng_shake = StdRng::seed_from_u64(self.reloj_ms as u64);
+        let desplazamiento = if self.intensidad_shake > 0.0 {
+            let i = self.intensidad_shake;
+            Vec2::new(rng_shake.gen_range(-i..=i), rng_shake.gen_range(-i..=i))
+        } else {
+            Vec2::ZERO
+        };
+
+        let mut fondo = MeshBuilder::new();
+        self.dibujar_fondo(&mut fondo, tiempo, gris)?;
+        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new().dest(desplazamiento * 0.4));
+
+        // Un único lote para plataformas, enemigos grises y efectos.
+        let mut mundo = MeshBuilder::new();
+        for plataforma in &self.plataformas {
+            plataforma.dibujar(&mut mundo, tiempo, gris)?;
+        }
+        for entidad in &self.entidades {
+            entidad.dibujar_en_lote(&mut mundo, tiempo, gris)?;
+        }
+        self.jugador.dibujar_efectos(&mut mundo, gris)?;
+        lienzo.draw(&Mesh::from_data(ctx, mundo.build()), DrawParam::new().dest(desplazamiento));
+
+        for entidad in &self.entidades {
+            entidad.dibujar_cuerpo(ctx, lienzo, desplazamiento, gris)?;
+        }
+        if self.estado != EstadoJuego::GameOver || self.jugador.rect.arriba() < ALTO {
+            self.jugador.dibujar(ctx, lienzo, desplazamiento, gris)?;
+        }
+
+        // Capas de pantalla: oscurecimiento por nivel y viñeta de peligro.
+        let mut capas = MeshBuilder::new();
+        let pantalla = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
+        let opacidad = opacidad_nivel(nivel_visual);
+        capas.rectangle(DrawMode::fill(), pantalla, Color::from_rgba(0, 0, 0, opacidad))?;
+        if self.alerta_enemigos > 0.02 {
+            let pulso = 0.85 + 0.15 * (tiempo * (4.0 + 4.0 * self.alerta_enemigos)).sin();
+            let fuerza = self.alerta_enemigos.min(1.0) * pulso;
+            for anillo in 0..8 {
+                let grosor = 10.0;
+                let margen = anillo as f32 * grosor;
+                let alfa = fuerza * 0.32 * (1.0 - anillo as f32 / 8.0);
+                capas.rectangle(
+                    DrawMode::stroke(grosor),
+                    graphics::Rect::new(margen + grosor / 2.0, margen + grosor / 2.0, ANCHO as f32 - 2.0 * margen - grosor, ALTO as f32 - 2.0 * margen - grosor),
+                    Color::new(0.75, 0.04, 0.06, alfa),
+                )?;
+            }
+        }
+        lienzo.draw(&Mesh::from_data(ctx, capas.build()), DrawParam::new());
+
+        self.dibujar_hud(lienzo, tiempo);
+        Ok(())
+    }
+
+    fn dibujar_hud(&self, lienzo: &mut Canvas, tiempo: f32) {
+        let r = &self.recursos;
+        let blanco = Color::from_rgb(255, 245, 255);
+        let sombra = Color::new(0.0, 0.0, 0.0, 0.6);
+        let texto_con_sombra = |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
+            let texto = r.texto(contenido, tamano);
+            lienzo.draw(&texto, DrawParam::new().dest(pos + Vec2::new(2.0, 2.0)).color(sombra));
+            lienzo.draw(&texto, DrawParam::new().dest(pos).color(color));
+        };
+
+        let titulo_nivel = if self.modo_infinito { format!("INFINITO · Nivel {}", self.nivel) } else { format!("Nivel {}", self.nivel) };
+        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(18.0, 14.0), blanco);
+        if self.modo_infinito && self.estado != EstadoJuego::GameOver {
+            texto_con_sombra(lienzo, format!("Puntaje {}", self.puntaje), 22.0, Vec2::new(18.0, 44.0), Color::from_rgb(255, 220, 120));
+        }
+
+        let dash_listo = self.jugador.dashes_disponibles > 0 && self.jugador.dash_enfriamiento <= 0;
+        let color_dash = if dash_listo { Color::from_rgb(140, 255, 220) } else { Color::new(1.0, 1.0, 1.0, 0.35) };
+        texto_con_sombra(lienzo, "DASH [SHIFT]".to_string(), 18.0, Vec2::new(ANCHO as f32 - 150.0, 16.0), color_dash);
+
+        let combo_visible = if self.reloj_ms <= self.combo.expira_ms { self.combo.actual } else { 0 };
+        if combo_visible >= 2 {
+            let latido = 1.0 + 0.08 * (tiempo * 10.0).sin();
+            texto_con_sombra(
+                lienzo,
+                format!("COMBO x{combo_visible}"),
+                24.0 * latido,
+                Vec2::new(ANCHO as f32 - 170.0, 42.0),
+                Color::from_rgb(255, 150, 230),
+            );
+        }
+
+        if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
+            let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
+            let mut texto = r.texto(format!("NIVEL {}", self.nivel), 48.0);
+            texto.set_layout(TextLayout::center());
+            lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 200.0)).color(con_alfa(blanco, alfa)));
+            if self.resumen_combo > 0 && self.nivel > 1 {
+                let mut resumen = r.texto(format!("Mejor combo del nivel anterior: x{}", self.resumen_combo), 20.0);
+                resumen.set_layout(TextLayout::center());
+                lienzo.draw(&resumen, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, 244.0)).color(con_alfa(blanco, alfa * 0.85)));
+            }
+        }
+    }
+
+    fn texto_centrado(&self, lienzo: &mut Canvas, contenido: impl Into<String>, tamano: f32, y: f32, color: Color) {
+        let mut texto = self.recursos.texto(contenido, tamano);
+        texto.set_layout(TextLayout::center());
+        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0 + 2.0, y + 2.0)).color(Color::new(0.0, 0.0, 0.0, 0.6)));
+        lienzo.draw(&texto, DrawParam::new().dest(Vec2::new(ANCHO as f32 / 2.0, y)).color(color));
+    }
+
+    fn velo(&self, ctx: &mut Context, lienzo: &mut Canvas, alfa: f32) -> GameResult {
+        let mut malla = MeshBuilder::new();
+        malla.rectangle(DrawMode::fill(), graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32), Color::new(0.02, 0.0, 0.05, alfa))?;
+        lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
+        Ok(())
+    }
+
+    fn dibujar_lista(&self, ctx: &mut Context, lienzo: &mut Canvas, opciones: &[(String, bool)], seleccion: usize, y0: f32) -> GameResult {
+        let mut malla = MeshBuilder::new();
+        let tiempo = (self.reloj_ms / 1000.0) as f32;
+        for (i, _) in opciones.iter().enumerate() {
+            let rect = graphics::Rect::new(ANCHO as f32 / 2.0 - 160.0, y0 + i as f32 * 56.0 - 22.0, 320.0, 44.0);
+            let elegido = i == seleccion;
+            let pulso = if elegido { 0.5 + 0.5 * (tiempo * 4.0).sin() } else { 0.0 };
+            malla.rectangle(DrawMode::fill(), graphics::Rect::new(rect.x + 4.0, rect.y + 4.0, rect.w, rect.h), Color::new(0.0, 0.0, 0.0, 0.5))?;
+            let fondo = if elegido { Color::new(0.55 + 0.1 * pulso, 0.18, 0.62, 0.95) } else { Color::new(0.16, 0.08, 0.22, 0.85) };
+            malla.rectangle(DrawMode::fill(), rect, fondo)?;
+            malla.rectangle(DrawMode::stroke(3.0), rect, if elegido { Color::from_rgb(255, 220, 255) } else { Color::new(1.0, 1.0, 1.0, 0.3) })?;
+        }
+        lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
+        for (i, (etiqueta, habilitada)) in opciones.iter().enumerate() {
+            let color = if *habilitada { Color::WHITE } else { Color::new(1.0, 1.0, 1.0, 0.4) };
+            self.texto_centrado(lienzo, etiqueta.clone(), 24.0, y0 + i as f32 * 56.0, color);
+        }
+        Ok(())
+    }
+
+    fn dibujar_menu(&self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
+        let imagen = if self.progreso.juego_completado {
+            self.recursos.fondo_menu_victoria.as_ref().or(self.recursos.fondo_menu.as_ref())
+        } else {
+            self.recursos.fondo_menu.as_ref()
+        };
+        match imagen {
+            Some(imagen) => {
+                // Escala "cover": llena la pantalla conservando la proporción.
+                let (w, h) = (imagen.width() as f32, imagen.height() as f32);
+                let escala = (ANCHO as f32 / w).max(ALTO as f32 / h);
+                let destino = Vec2::new((ANCHO as f32 - w * escala) / 2.0, (ALTO as f32 - h * escala) / 2.0);
+                lienzo.draw(imagen, DrawParam::new().dest(destino).scale(Vec2::splat(escala)));
+            }
+            None => {
+                let mut fondo = MeshBuilder::new();
+                self.dibujar_fondo(&mut fondo, (self.reloj_ms / 1000.0) as f32, 0.0)?;
+                lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
+            }
+        }
+        self.velo(ctx, lienzo, 0.45)?;
+
+        let tiempo = (self.reloj_ms / 1000.0) as f32;
+        let flotacion = (tiempo * 1.6).sin() * 4.0;
+        self.texto_centrado(lienzo, "MR. PATI", 72.0, 110.0 + flotacion, Color::from_rgb(255, 230, 255));
+
+        let opciones: Vec<(String, bool)> = self
+            .opciones_menu()
+            .into_iter()
+            .map(|opcion| match opcion {
+                OpcionMenu::Continuar => (format!("Continuar historia (nivel {})", self.nivel_continuar), true),
+                OpcionMenu::NuevaHistoria => ("Nueva historia".to_string(), true),
+                OpcionMenu::Infinito if self.progreso.juego_completado => ("Modo infinito".to_string(), true),
+                OpcionMenu::Infinito => ("Modo infinito (bloqueado)".to_string(), false),
+                OpcionMenu::Salir => ("Salir".to_string(), true),
+            })
+            .collect();
+        let seleccion = self.seleccion_menu.min(opciones.len() - 1);
+        self.dibujar_lista(ctx, lienzo, &opciones, seleccion, 250.0)?;
+
+        if self.progreso.mejor_puntaje_infinito > 0 {
+            self.texto_centrado(lienzo, format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito), 18.0, 500.0, Color::from_rgb(255, 220, 120));
+        }
+        self.texto_centrado(
+            lienzo,
+            "A/D o flechas: mover · ESPACIO: saltar (doble salto) · SHIFT: dash · S: agacharse",
+            15.0,
+            560.0,
+            Color::new(1.0, 1.0, 1.0, 0.75),
+        );
+        Ok(())
+    }
+}
+
+impl EventHandler<GameError> for Juego {
+    fn update(&mut self, ctx: &mut Context) -> GameResult {
+        self.entrada = Self::leer_entrada(ctx);
+        while ctx.time.check_update_time(FPS) {
+            self.paso_fisica();
+        }
+
+        // Efectos de sonido del fotograma (sin repetir el mismo dos veces).
+        let mut sonidos = std::mem::take(&mut self.sonidos_pendientes);
+        sonidos.dedup();
+        for sonido in sonidos {
+            self.recursos.reproducir(ctx, sonido);
+        }
+
+        let baile_permitido = self.estado == EstadoJuego::Jugando && self.modo_infinito && self.jugador.es_morado();
+        if self.baile_activo && !baile_permitido {
+            self.recursos.detener_baile(ctx);
+            self.baile_activo = false;
+            self.ultimo_toque_abajo_ms = None;
+        }
+
+        if std::mem::take(&mut self.progreso_pendiente) {
+            if let Err(error) = self.progreso.guardar(ctx) {
+                eprintln!("[juego] no se pudo guardar el progreso: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, ctx: &mut Context) -> GameResult {
+        let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
+        // Coordenadas lógicas fijas: el lienzo se escala a la ventana real.
+        lienzo.set_screen_coordinates(graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32));
+
+        match self.estado {
+            EstadoJuego::Menu => self.dibujar_menu(ctx, &mut lienzo)?,
+            EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut lienzo)?,
+            EstadoJuego::Pausa => {
+                self.dibujar_partida(ctx, &mut lienzo)?;
+                self.velo(ctx, &mut lienzo, 0.6)?;
+                self.texto_centrado(&mut lienzo, "PAUSA", 56.0, 150.0, Color::WHITE);
+                let opciones: Vec<(String, bool)> =
+                    ["Continuar", "Menú principal", "Salir"].iter().map(|t| (t.to_string(), true)).collect();
+                self.dibujar_lista(ctx, &mut lienzo, &opciones, self.seleccion_pausa, 260.0)?;
+            }
+            EstadoJuego::GameOver => {
+                self.dibujar_partida(ctx, &mut lienzo)?;
+                self.velo(ctx, &mut lienzo, 0.55)?;
+                self.texto_centrado(&mut lienzo, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110));
+                if self.modo_infinito {
+                    self.texto_centrado(
+                        &mut lienzo,
+                        format!("Puntaje {}   ·   Récord {}", self.puntaje, self.progreso.mejor_puntaje_infinito),
+                        24.0,
+                        262.0,
+                        Color::from_rgb(255, 220, 120),
+                    );
+                }
+                let pulso = 0.7 + 0.3 * ((self.reloj_ms / 1000.0) as f32 * 4.0).sin();
+                self.texto_centrado(&mut lienzo, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso));
+                self.texto_centrado(&mut lienzo, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7));
+            }
+            EstadoJuego::Victoria => {
+                self.dibujar_partida(ctx, &mut lienzo)?;
+                self.velo(ctx, &mut lienzo, 0.7)?;
+                self.texto_centrado(&mut lienzo, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255));
+                self.texto_centrado(&mut lienzo, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220));
+                self.texto_centrado(&mut lienzo, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8));
+            }
+        }
+        lienzo.finish(ctx)
+    }
+
+    fn key_down_event(&mut self, ctx: &mut Context, entrada: KeyInput, repetido: bool) -> GameResult {
+        let Some(tecla) = entrada.keycode else { return Ok(()) };
+
+        if tecla == KeyCode::F11 && !repetido {
+            self.pantalla_completa = !self.pantalla_completa;
+            let modo = if self.pantalla_completa { FullscreenType::Desktop } else { FullscreenType::Windowed };
+            ctx.gfx.set_fullscreen(modo)?;
+            return Ok(());
+        }
+
+        match self.estado {
+            EstadoJuego::Menu if !repetido => self.tecla_menu(ctx, tecla),
+            EstadoJuego::Pausa if !repetido => self.tecla_pausa(ctx, tecla),
+            EstadoJuego::Jugando => match tecla {
+                KeyCode::Escape if !repetido => {
+                    self.seleccion_pausa = 0;
+                    self.estado = EstadoJuego::Pausa;
+                }
+                KeyCode::Space | KeyCode::W | KeyCode::Up if !repetido => self.jugador.solicitar_salto(),
+                KeyCode::LShift | KeyCode::RShift | KeyCode::K if !repetido => self.jugador.solicitar_dash(&mut self.rng),
+                _ => {}
+            },
+            EstadoJuego::GameOver if !repetido => match tecla {
+                KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::R => {
+                    self.iniciar_partida(1, self.modo_infinito);
+                }
+                KeyCode::Escape => self.volver_al_menu(),
+                _ => {}
+            },
+            EstadoJuego::Victoria if !repetido => {
+                if matches!(tecla, KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::Escape) {
+                    self.volver_al_menu();
+                }
+            }
+            _ => {}
+        }
+        self.procesar_baile_morado(ctx, tecla, repetido);
+        Ok(())
+    }
+
+    fn quit_event(&mut self, ctx: &mut Context) -> GameResult<bool> {
+        if !self.modo_infinito && self.estado != EstadoJuego::Menu {
+            let nivel = if matches!(self.estado, EstadoJuego::GameOver | EstadoJuego::Victoria) { 1 } else { self.nivel };
+            self.progreso.nivel_guardado = nivel;
+        }
+        if let Err(error) = self.progreso.guardar(ctx) {
+            eprintln!("[juego] no se pudo guardar el progreso al salir: {error}");
+        }
+        Ok(false)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pruebas
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn dificultad_de_historia_respeta_topes() {
+        for nivel in 1..=60 {
+            let p = parametros_dificultad(nivel);
+            assert!(p.velocidad_jugador <= 9.0);
+            assert!(p.gravedad_jugador <= 1.0);
+            assert!(p.rango_deteccion_enemigo <= 340.0);
+        }
+        assert_eq!(parametros_dificultad(1).velocidad_jugador, 8.0);
+    }
+
+    #[test]
+    fn niveles_son_alcanzables_y_reproducibles() {
+        for nivel in [1, 5, 12, 20, 31] {
+            let mut a = StdRng::seed_from_u64(nivel as u64);
+            let mut b = StdRng::seed_from_u64(nivel as u64);
+            let nivel_a = generar_nivel(&mut a, nivel, false);
+            let nivel_b = generar_nivel(&mut b, nivel, false);
+            let rects_a: Vec<_> = nivel_a.plataformas.iter().map(|p| p.rect).collect();
+            let rects_b: Vec<_> = nivel_b.plataformas.iter().map(|p| p.rect).collect();
+            assert_eq!(rects_a, rects_b, "misma semilla, mismo nivel");
+            assert!(rects_a.iter().all(|r| (Y_MINIMA..=Y_MAXIMA).contains(&r.y)));
+            assert!(rects_a.last().unwrap().derecha() > 400, "el nivel debe avanzar hacia la derecha");
+        }
+    }
+
+    #[test]
+    fn desde_el_nivel_30_aparece_el_perseguidor_y_no_hay_grises() {
+        let mut rng = StdRng::seed_from_u64(99);
+        let nivel = generar_nivel(&mut rng, 31, false);
+        assert!(nivel.entidades.iter().all(|e| matches!(e, Entidad::Perseguidor(_))));
+        assert!(nivel.plataformas.iter().all(|p| !p.es_trampa));
+    }
+
+    #[test]
+    fn combo_expira() {
+        let mut combo = Combo::default();
+        combo.registrar(0.0);
+        combo.registrar(500.0);
+        assert_eq!(combo.actual, 2);
+        combo.actualizar(3000.0);
+        assert_eq!(combo.actual, 0);
+        assert_eq!(combo.mejor_nivel, 2);
+    }
+}

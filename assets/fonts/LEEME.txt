@@ -1,0 +1,1 @@
+﻿Coloca aquí principal.ttf para usar una fuente propia. Si no existe, se usa la fuente integrada de ggez.

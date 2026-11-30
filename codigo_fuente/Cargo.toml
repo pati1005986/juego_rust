@@ -1,0 +1,27 @@
+[package]
+name = "mi_juego_rust"
+version = "0.1.0"
+edition = "2021"
+description = "Mr. Pati: juego de plataformas procedural migrado de Pygame a ggez"
+license = "MIT"
+
+[dependencies]
+# Motor 2D: ventana, eventos, render por GPU, audio (rodio) y sistema de archivos.
+# ggez 0.9 re-exporta `glam` (con la feature `mint`) como `ggez::glam`; se usa
+# esa re-exportación para que los tipos de vectores coincidan siempre con los
+# que espera `DrawParam`, sin arriesgar dos versiones distintas de glam.
+ggez = "0.9.3"
+# Generación procedural de niveles con semilla reproducible.
+rand = "0.8"
+
+# La física y el teselado de mallas son pesados en modo debug: se optimizan
+# las dependencias incluso al compilar sin --release.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
