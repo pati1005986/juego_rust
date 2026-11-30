@@ -1163,7 +1163,7 @@ impl Juego {
     }
 
     fn dibujar_imagen_evento(&self, lienzo: &mut Canvas, id: u32, alfa: f32) -> GameResult {
-        let Some(imagen) = self.recursos.imagen_evento(id) else {
+        let Some(imagen) = self.recursos.imagen_evento(id, self.reloj_ms) else {
             return Ok(());
         };
         let escala = (ANCHO as f32 / imagen.width() as f32).max(ALTO as f32 / imagen.height() as f32);
@@ -1445,7 +1445,8 @@ impl Juego {
             self.recursos.fondo_menu.as_ref()
         };
         match imagen {
-            Some(imagen) => {
+            Some(animacion) => {
+                let imagen = animacion.fotograma(self.reloj_ms);
                 // Escala "cover": llena la pantalla conservando la proporción.
                 let (w, h) = (imagen.width() as f32, imagen.height() as f32);
                 let escala = (ANCHO as f32 / w).max(ALTO as f32 / h);

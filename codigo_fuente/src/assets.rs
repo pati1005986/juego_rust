@@ -11,13 +11,36 @@
 
 use crate::player::Sonido;
 use ggez::audio::{SoundData, SoundSource, Source};
-use ggez::graphics::{FontData, Image, PxScale, Text, TextFragment};
+use ggez::graphics::{FontData, Image, ImageFormat, PxScale, Text, TextFragment};
 use ggez::{Context, GameResult};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::io::{Read, Write};
+
+#[derive(Debug)]
+struct FotogramaGif {
+    imagen: Image,
+    duracion_ms: u64,
+}
+
+#[derive(Debug)]
+pub struct GifAnimado {
+    fotogramas: Vec<FotogramaGif>,
+    duracion_total_ms: u64,
+}
+
+impl GifAnimado {
+    pub fn fotograma(&self, ahora_ms: f64) -> &Image {
+        &self.fotogramas[indice_fotograma(
+            self.fotogramas.iter().map(|fotograma| fotograma.duracion_ms),
+            ahora_ms,
+            self.duracion_total_ms,
+        )]
+        .imagen
+    }
+}
 
 /// Rutas dentro de `assets/` (el directorio de recursos de ggez).
 pub mod rutas {
@@ -34,10 +57,10 @@ const FRECUENCIA_MUESTREO: u32 = 44_100;
 /// Todos los recursos cargados al inicio.
 pub struct Recursos {
     fuente: Option<&'static str>,
-    pub fondo_menu: Option<Image>,
-    pub fondo_menu_victoria: Option<Image>,
+    pub fondo_menu: Option<GifAnimado>,
+    pub fondo_menu_victoria: Option<GifAnimado>,
     pub retrato_carboncillo: Option<Image>,
-    pub imagenes_evento: HashMap<u32, Image>,
+    pub imagenes_evento: HashMap<u32, GifAnimado>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
     musica_baile: Option<Source>,
     audio_disponible: bool,
@@ -48,18 +71,18 @@ pub struct Recursos {
 impl Recursos {
     pub fn cargar(ctx: &mut Context) -> Self {
         let fuente = cargar_fuente(ctx);
-        let fondo_menu = cargar_imagen(ctx, rutas::FONDO_MENU);
-        let fondo_menu_victoria = cargar_imagen(ctx, rutas::FONDO_MENU_VICTORIA);
+        let fondo_menu = cargar_gif(ctx, rutas::FONDO_MENU);
+        let fondo_menu_victoria = cargar_gif(ctx, rutas::FONDO_MENU_VICTORIA);
         let retrato_carboncillo = cargar_imagen(
             ctx,
             "/sprites/Me-enamore-del-carboncillo-_design-_desocupe-_dibujo.jpg",
         );
-        let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 18, 20, 21, 22, 23, 24, 25, 26,
+        let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18, 20, 21, 22, 23, 24, 25, 26,
         ]
             .into_iter()
             .filter_map(|id| {
                 let ruta = format!("/sprites/image{id}.gif");
-                cargar_imagen(ctx, &ruta).map(|imagen| (id, imagen))
+                cargar_gif(ctx, &ruta).map(|imagen| (id, imagen))
             })
             .collect();
 
@@ -122,8 +145,10 @@ impl Recursos {
         Text::new(fragmento)
     }
 
-    pub fn imagen_evento(&self, id: u32) -> Option<&Image> {
-        self.imagenes_evento.get(&id)
+    pub fn imagen_evento(&self, id: u32, ahora_ms: f64) -> Option<&Image> {
+        self.imagenes_evento
+            .get(&id)
+            .map(|animacion| animacion.fotograma(ahora_ms))
     }
 
     /// Reproduce un efecto sin bloquear (varios pueden sonar a la vez).
@@ -189,6 +214,82 @@ fn cargar_imagen(ctx: &mut Context, ruta: &str) -> Option<Image> {
             None
         }
     }
+}
+
+fn cargar_gif(ctx: &mut Context, ruta: &str) -> Option<GifAnimado> {
+    let archivo = match ctx.fs.open(ruta) {
+        Ok(archivo) => archivo,
+        Err(error) => {
+            eprintln!("[recursos] no se pudo abrir GIF {ruta}: {error}");
+            return None;
+        }
+    };
+    let decoder = match image::codecs::gif::GifDecoder::new(archivo) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            eprintln!("[recursos] GIF inválido {ruta}: {error}");
+            return None;
+        }
+    };
+    let frames = match image::AnimationDecoder::into_frames(decoder).collect_frames() {
+        Ok(frames) if !frames.is_empty() => frames,
+        Ok(_) => {
+            eprintln!("[recursos] GIF sin fotogramas: {ruta}");
+            return None;
+        }
+        Err(error) => {
+            eprintln!("[recursos] no se pudieron decodificar los fotogramas de {ruta}: {error}");
+            return None;
+        }
+    };
+
+    let mut fotogramas = Vec::with_capacity(frames.len());
+    let mut duracion_total_ms = 0_u64;
+    for frame in frames {
+        let (numerador, denominador) = frame.delay().numer_denom_ms();
+        let duracion_ms = if denominador == 0 {
+            100
+        } else {
+            ((numerador as u64 + denominador as u64 / 2) / denominador as u64).max(10)
+        };
+        let buffer = frame.into_buffer();
+        let (ancho, alto) = buffer.dimensions();
+        let imagen = Image::from_pixels(
+            ctx,
+            buffer.as_raw(),
+            ImageFormat::Rgba8UnormSrgb,
+            ancho,
+            alto,
+        );
+        duracion_total_ms = duracion_total_ms.saturating_add(duracion_ms);
+        fotogramas.push(FotogramaGif {
+            imagen,
+            duracion_ms,
+        });
+    }
+
+    Some(GifAnimado {
+        fotogramas,
+        duracion_total_ms: duracion_total_ms.max(1),
+    })
+}
+
+fn indice_fotograma(
+    duraciones_ms: impl IntoIterator<Item = u64>,
+    ahora_ms: f64,
+    duracion_total_ms: u64,
+) -> usize {
+    let tiempo = ahora_ms.max(0.0) as u64 % duracion_total_ms.max(1);
+    let mut transcurrido = 0_u64;
+    let mut ultimo_indice = 0;
+    for (indice, duracion) in duraciones_ms.into_iter().enumerate() {
+        ultimo_indice = indice;
+        transcurrido = transcurrido.saturating_add(duracion.max(1));
+        if tiempo < transcurrido {
+            return indice;
+        }
+    }
+    ultimo_indice
 }
 
 /// Genera un WAV PCM de 16 bits mono: tono con barrido de frecuencia,
@@ -297,6 +398,40 @@ impl Progreso {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn fotogramas_respetan_duracion_y_reinician_el_bucle() {
+        let duraciones = [100, 250, 50];
+        assert_eq!(indice_fotograma(duraciones, 0.0, 400), 0);
+        assert_eq!(indice_fotograma(duraciones, 99.0, 400), 0);
+        assert_eq!(indice_fotograma(duraciones, 100.0, 400), 1);
+        assert_eq!(indice_fotograma(duraciones, 349.0, 400), 1);
+        assert_eq!(indice_fotograma(duraciones, 350.0, 400), 2);
+        assert_eq!(indice_fotograma(duraciones, 400.0, 400), 0);
+        assert_eq!(indice_fotograma(duraciones, 450.0, 400), 0);
+    }
+
+    #[test]
+    fn tiempo_negativo_se_clampa_al_primer_fotograma() {
+        assert_eq!(indice_fotograma([100, 100], -10.0, 200), 0);
+    }
+
+    #[test]
+    fn gifs_de_menu_y_evento_tienen_multiples_fotogramas() {
+        for ruta in [
+            "assets/sprites/image.gif",
+            "assets/sprites/image29.gif",
+            "assets/sprites/image6.gif",
+        ] {
+            let archivo = std::fs::File::open(ruta).expect("debe existir el GIF de prueba");
+            let decoder =
+                image::codecs::gif::GifDecoder::new(archivo).expect("el GIF debe ser válido");
+            let frames = image::AnimationDecoder::into_frames(decoder)
+                .collect_frames()
+                .expect("deben poder decodificarse sus fotogramas");
+            assert!(frames.len() > 1, "{ruta} debe ser animado");
+        }
+    }
 
     #[test]
     fn progreso_ida_y_vuelta() {

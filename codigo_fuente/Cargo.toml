@@ -11,6 +11,8 @@ license = "MIT"
 # esa re-exportación para que los tipos de vectores coincidan siempre con los
 # que espera `DrawParam`, sin arriesgar dos versiones distintas de glam.
 ggez = "0.9.3"
+# Decodificación de GIF animados con composición y duración de fotogramas.
+image = { version = "0.24.9", default-features = false, features = ["gif"] }
 # Generación procedural de niveles con semilla reproducible.
 rand = "0.8"
 
