@@ -853,7 +853,7 @@ impl Juego {
         self.intensidad_shake = self.intensidad_shake.max(4.0);
         self.transicion_nivel = Some(TransicionNivel {
             tiempo: 0.0,
-            duracion: crate::transicion::duracion(self.modo_infinito),
+            duracion: DURACION_CARTEL_NIVEL as f32 * DT,
             escena_anterior,
         });
         self.estado = EstadoJuego::Transicion;

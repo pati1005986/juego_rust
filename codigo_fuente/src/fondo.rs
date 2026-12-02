@@ -80,7 +80,12 @@ fn dibujar_psicodelico(
     let alto_banda = ALTO as f32 / bandas as f32;
     for i in 0..bandas {
         let t = i as f32 / (bandas - 1) as f32;
-        let color = color_hsv(hue_base + t * 0.08, 0.72 - t * 0.16, 0.94 - t * 0.24);
+        let pulso = (tiempo * (0.18 + progreso * 0.12) + t * TAU * 2.0).sin() * 0.035;
+        let color = color_hsv(
+            hue_base + t * 0.13 + pulso,
+            (0.82 - t * 0.12).clamp(0.58, 0.82),
+            (0.98 - t * 0.18).clamp(0.68, 0.98),
+        );
         malla.rectangle(
             DrawMode::fill(),
             ggez::graphics::Rect::new(0.0, i as f32 * alto_banda, ANCHO as f32, alto_banda + 1.0),
@@ -88,6 +93,9 @@ fn dibujar_psicodelico(
         )?;
     }
 
+    dibujar_plasma(malla, tiempo, hue_base, progreso, gris)?;
+    dibujar_nebulosas_neon(malla, tiempo, hue_base, progreso, gris)?;
+    dibujar_rejilla_crt(malla, tiempo, hue_base, progreso, gris)?;
     dibujar_parallax(malla, tiempo, hue_base, progreso, gris)?;
     dibujar_caleidoscopio(malla, tiempo, hue_base, progreso, gris)?;
     dibujar_halftone(malla, tiempo, hue_base, gris)?;
@@ -110,6 +118,144 @@ fn dibujar_psicodelico(
 
     if progreso > 0.0 {
         dibujar_vineta(malla, progreso * 0.55)?;
+    }
+    Ok(())
+}
+
+fn dibujar_plasma(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    let franjas = 7 + (p * 5.0).round() as usize;
+    let amplitud = 34.0 + p * 28.0;
+    for i in 0..franjas {
+        let fase = i as f32 * 1.31;
+        let mut puntos = Vec::with_capacity(35);
+        for paso in 0..35 {
+            let u = paso as f32 / 34.0;
+            let x = u * ANCHO as f32;
+            let y = ALTO as f32 * (0.12 + i as f32 / franjas as f32 * 0.76)
+                + (u * TAU * (2.1 + i as f32 * 0.13) + tiempo * (0.38 + i as f32 * 0.025) + fase).sin()
+                    * amplitud
+                + (u * TAU * 5.3 - tiempo * 0.21 + fase).cos() * 12.0;
+            puntos.push(Vec2::new(x, y));
+        }
+
+        let color = desaturar(
+            color_hsv(hue + i as f32 / franjas as f32 * 0.38 + tiempo * 0.018, 0.9, 1.0),
+            gris,
+        );
+        malla.line(
+            &puntos,
+            10.0 + p * 9.0,
+            con_alfa(color, 0.030 + p * 0.018),
+        )?;
+        malla.line(
+            &puntos,
+            1.2 + p * 1.8,
+            con_alfa(color, 0.38),
+        )?;
+    }
+    Ok(())
+}
+
+fn dibujar_nebulosas_neon(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    for i in 0..5 {
+        let f = i as f32;
+        let centro = Vec2::new(
+            ANCHO as f32 * (0.16 + (i % 3) as f32 * 0.34)
+                + (tiempo * (0.12 + f * 0.018) + f).sin() * 42.0,
+            ALTO as f32 * (0.20 + (i % 2) as f32 * 0.52)
+                + (tiempo * (0.09 + f * 0.013) + f * 1.7).cos() * 36.0,
+        );
+        let radio = 130.0 + f * 33.0 + (tiempo * 0.31 + f).sin() * 16.0;
+        let puntos = contorno_organico(centro, radio, tiempo, f * 2.4, 30);
+        let tono = desaturar(
+            color_hsv(hue + f * 0.19 + 0.52 + tiempo * 0.012, 0.86, 0.92),
+            gris,
+        );
+        let sombra = desaturar(
+            color_hsv(hue + f * 0.19 + 0.82, 0.78, 0.34),
+            gris,
+        );
+        malla.polygon(DrawMode::fill(), &puntos, con_alfa(sombra, 0.11 + p * 0.07))?;
+        malla.polygon(
+            DrawMode::stroke(3.0 + p * 2.5),
+            &puntos,
+            con_alfa(tono, 0.20 + p * 0.13),
+        )?;
+
+        let nucleo = centro
+            + Vec2::new(
+                (tiempo * 0.27 + f).cos() * radio * 0.18,
+                (tiempo * 0.23 + f).sin() * radio * 0.14,
+            );
+        malla.circle(
+            DrawMode::fill(),
+            nucleo,
+            5.0 + (tiempo * 0.9 + f).sin().abs() * 7.0,
+            1.0,
+            con_alfa(tono, 0.32),
+        )?;
+    }
+    Ok(())
+}
+
+fn dibujar_rejilla_crt(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    let color = desaturar(color_hsv(hue + 0.14, 0.62, 0.82), gris);
+    let paso_x = 64.0;
+    let paso_y = 64.0;
+    let desplazamiento = (tiempo * 9.0).rem_euclid(paso_x);
+
+    for x in (-64..ANCHO + 64).step_by(paso_x as usize) {
+        let x = x as f32 + desplazamiento;
+        let curva = (tiempo * 0.20 + x * 0.008).sin() * 18.0 * p;
+        malla.line(
+            &[
+                Vec2::new(x - curva, 0.0),
+                Vec2::new(x + curva, ALTO as f32),
+            ],
+            1.0,
+            con_alfa(color, 0.055 + p * 0.025),
+        )?;
+    }
+
+    for y in (0..ALTO).step_by(paso_y as usize) {
+        let y = y as f32;
+        let mut puntos = Vec::with_capacity(19);
+        for i in 0..19 {
+            let x = i as f32 * ANCHO as f32 / 18.0;
+            let onda = (x * 0.012 - tiempo * 0.5 + y * 0.025).sin() * 7.0 * p;
+            puntos.push(Vec2::new(x, y + onda));
+        }
+        malla.line(
+            &puntos,
+            1.0,
+            con_alfa(color, 0.070 + p * 0.035),
+        )?;
+    }
+
+    for y in (0..ALTO).step_by(4) {
+        malla.line(
+            &[Vec2::new(0.0, y as f32), Vec2::new(ANCHO as f32, y as f32)],
+            1.0,
+            Color::new(0.02, 0.005, 0.04, 0.025),
+        )?;
     }
     Ok(())
 }
