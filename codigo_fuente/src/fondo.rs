@@ -1,12 +1,45 @@
-//! Fondo psicodélico por etapas, inspirado en `fondo.py`.
-
-use crate::physics::{color_hsv, con_alfa, desaturar};
-use ggez::glam::Vec2;
-use ggez::graphics::{Color, DrawMode, MeshBuilder};
-use ggez::GameResult;
-use std::f32::consts::TAU;
+//! Fondo psicodélico: traslación de `fondo.py` (pygame) a ggez.
+//!
+//! Todo se acumula en un único `MeshBuilder` y no hay estado entre fotogramas:
+//! lo que en Python eran superficies cacheadas y listas de caras mutables,
+//! aquí se calcula a partir del tiempo y de un hash por índice (`ruido`).
 
 use crate::game::{ALTO, ANCHO};
+use crate::physics::{color_hsv, con_alfa, desaturar};
+use ggez::glam::Vec2;
+use ggez::graphics::{Color, DrawMode, MeshBuilder, Rect};
+use ggez::GameResult;
+use std::f32::consts::{PI, TAU};
+
+// ---------------------------------------------------------------------------
+// Constantes (mismos nombres/valores que en fondo.py)
+// ---------------------------------------------------------------------------
+
+const TOL: f32 = 0.5;
+
+const NIVEL_AZUL: u32 = 30;
+const NIVELES_TENSION_AZUL: f32 = 20.0;
+const AZUL_FONDO: [f32; 3] = [20.0, 114.0, 222.0];
+
+const NIVEL_FONDO_INFINITO: u32 = 5;
+const HUE_FONDO_INFINITO: f32 = 0.83;
+const VELOCIDAD_FONDO_INFINITO: f32 = 2.4;
+const ESTELAS_INFINITO: usize = 16;
+
+const ANILLOS_P_MIN: f32 = 0.15;
+const ECO_P_MIN: f32 = 0.25;
+
+const VUELTAS_REMOLINO: f32 = 2.8;
+const HILOS_REMOLINO: usize = 4;
+
+const TAMANOS_CARA: [f32; 3] = [24.0, 36.0, 52.0];
+const ALFA_CARA: [f32; 3] = [150.0, 205.0, 245.0];
+const ESCALA_ESTILO: [f32; 3] = [1.0, 1.1, 1.2];
+const ANGULOS_CARA: [f32; 5] = [-12.0, -6.0, 0.0, 6.0, 12.0];
+const NUM_HUES_CARA: usize = 6;
+const CARAS_MIN: f32 = 6.0;
+const CARAS_MAX: f32 = 68.0;
+const GOTAS_MAX: usize = 170;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ParticulaAbstracta {
@@ -16,6 +49,10 @@ pub struct ParticulaAbstracta {
     pub hue: f32,
     pub fase: f32,
 }
+
+// ---------------------------------------------------------------------------
+// Punto de entrada
+// ---------------------------------------------------------------------------
 
 pub fn dibujar(
     malla: &mut MeshBuilder,
@@ -29,19 +66,20 @@ pub fn dibujar(
     particulas: &[ParticulaAbstracta],
 ) -> GameResult {
     if infinito {
+        // Igual que dibujar_fondo_infinito: etapa fija, matiz fijo y tiempo acelerado;
+        // las estelas usan el tiempo sin acelerar.
         dibujar_psicodelico(
             malla,
-            tiempo * 2.4,
-            0.83,
+            tiempo * VELOCIDAD_FONDO_INFINITO,
+            HUE_FONDO_INFINITO,
             gris,
-            5,
-            true,
+            NIVEL_FONDO_INFINITO,
             bandas,
             cantidad_particulas,
             particulas,
         )?;
         dibujar_estelas_infinito(malla, tiempo, gris)?;
-    } else if nivel >= 30 {
+    } else if nivel >= NIVEL_AZUL {
         dibujar_azul(malla, tiempo, gris, nivel)?;
     } else {
         dibujar_psicodelico(
@@ -49,8 +87,7 @@ pub fn dibujar(
             tiempo,
             hue,
             gris,
-            nivel.max(1),
-            false,
+            nivel,
             bandas,
             cantidad_particulas,
             particulas,
@@ -65,644 +102,152 @@ fn dibujar_psicodelico(
     hue: f32,
     gris: f32,
     nivel: u32,
-    infinito: bool,
     bandas: usize,
     cantidad_particulas: usize,
     particulas: &[ParticulaAbstracta],
 ) -> GameResult {
-    let progreso = ((nivel.saturating_sub(1)) as f32 / 9.0).clamp(0.0, 1.0);
-    let hue_base = if infinito {
-        hue
-    } else {
-        hue + (tiempo * 0.35).sin() * (0.05 + 0.07 * progreso) + progreso * tiempo * 0.02
-    };
-    let bandas = bandas.clamp(2, 48);
-    let alto_banda = ALTO as f32 / bandas as f32;
-    for i in 0..bandas {
-        let t = i as f32 / (bandas - 1) as f32;
-        let pulso = (tiempo * (0.18 + progreso * 0.12) + t * TAU * 2.0).sin() * 0.035;
-        let color = color_hsv(
-            hue_base + t * 0.13 + pulso,
-            (0.82 - t * 0.12).clamp(0.58, 0.82),
-            (0.98 - t * 0.18).clamp(0.68, 0.98),
-        );
-        malla.rectangle(
-            DrawMode::fill(),
-            ggez::graphics::Rect::new(0.0, i as f32 * alto_banda, ANCHO as f32, alto_banda + 1.0),
-            desaturar(color, gris),
-        )?;
-    }
+    // Progreso de la transformación (0 en el nivel 1, 1 en el nivel 10).
+    let p = (nivel.saturating_sub(1) as f32 / 9.0).clamp(0.0, 1.0);
+    // El vaivén de color se intensifica con el nivel y el matiz deriva más rápido.
+    let hue_base =
+        (hue + (tiempo * 0.35).sin() * (0.05 + 0.07 * p) + p * tiempo * 0.02).rem_euclid(1.0);
 
-    dibujar_plasma(malla, tiempo, hue_base, progreso, gris)?;
-    dibujar_nebulosas_neon(malla, tiempo, hue_base, progreso, gris)?;
-    dibujar_rejilla_crt(malla, tiempo, hue_base, progreso, gris)?;
-    dibujar_parallax(malla, tiempo, hue_base, progreso, gris)?;
-    dibujar_caleidoscopio(malla, tiempo, hue_base, progreso, gris)?;
+    // Etapa A: cielo y parallax.
+    dibujar_cielo(malla, hue_base, gris, bandas)?;
+    dibujar_parallax(malla, tiempo, hue_base, gris)?;
+
+    // Etapa B: capa abstracta.
+    dibujar_caleidoscopio(malla, tiempo, hue_base, p, gris)?;
     dibujar_halftone(malla, tiempo, hue_base, gris)?;
-    dibujar_anillos(malla, tiempo, hue_base, progreso, gris)?;
-    dibujar_manchas(malla, tiempo, hue_base, progreso, gris)?;
+    dibujar_anillos(malla, tiempo, hue_base, p, gris)?;
+    dibujar_bloques(malla, tiempo, hue_base, p, gris)?;
+
+    // Etapa C: remolinos, lluvia de caras, partículas y viñeta.
     dibujar_remolinos(malla, tiempo, hue_base, gris)?;
-    dibujar_lluvia(malla, tiempo, hue_base, nivel, progreso, gris, bandas)?;
+    dibujar_lluvia(malla, tiempo, hue_base, nivel, p, gris, bandas)?;
 
     for particula in particulas.iter().take(cantidad_particulas) {
-        let pulso = 0.5 + 0.5 * (tiempo * 0.6 + particula.fase).sin();
-        let color = desaturar(color_hsv(hue_base + particula.hue * 0.3, 0.55, 0.98), gris);
-        malla.circle(
-            DrawMode::fill(),
-            particula.posicion,
-            particula.radio * (0.85 + 0.15 * pulso),
-            1.0,
-            con_alfa(color, 0.08 + 0.05 * pulso),
-        )?;
+        dibujar_particula(malla, particula, tiempo, gris)?;
     }
 
-    if progreso > 0.0 {
-        dibujar_vineta(malla, progreso * 0.55)?;
+    if p > 0.0 {
+        vineta_radial(malla, Color::from_rgb(24, 0, 48), a255(170.0) * p, 0.35, 1.6)?;
     }
     Ok(())
 }
 
-fn dibujar_plasma(
+// ---------------------------------------------------------------------------
+// Utilidades de color y geometría
+// ---------------------------------------------------------------------------
+
+fn ancho() -> f32 {
+    ANCHO as f32
+}
+
+fn alto() -> f32 {
+    ALTO as f32
+}
+
+fn a255(valor: f32) -> f32 {
+    valor / 255.0
+}
+
+fn hsv(h: f32, s: f32, v: f32, gris: f32) -> Color {
+    desaturar(color_hsv(h.rem_euclid(1.0), s, v), gris)
+}
+
+/// Tinta de cómic (18, 14, 28), el color de los contornos oscuros.
+fn tinta(gris: f32) -> Color {
+    desaturar(Color::from_rgb(18, 14, 28), gris)
+}
+
+fn mezclar(a: Color, b: Color, t: f32) -> Color {
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        1.0,
+    )
+}
+
+/// Franjas horizontales que forman un degradado vertical (como `pygame.draw.rect`
+/// por franja en Python).
+fn franjas(
     malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
+    cantidad: usize,
+    color: impl Fn(f32) -> Color,
 ) -> GameResult {
-    let franjas = 7 + (p * 5.0).round() as usize;
-    let amplitud = 34.0 + p * 28.0;
-    for i in 0..franjas {
-        let fase = i as f32 * 1.31;
-        let mut puntos = Vec::with_capacity(35);
-        for paso in 0..35 {
-            let u = paso as f32 / 34.0;
-            let x = u * ANCHO as f32;
-            let y = ALTO as f32 * (0.12 + i as f32 / franjas as f32 * 0.76)
-                + (u * TAU * (2.1 + i as f32 * 0.13) + tiempo * (0.38 + i as f32 * 0.025) + fase).sin()
-                    * amplitud
-                + (u * TAU * 5.3 - tiempo * 0.21 + fase).cos() * 12.0;
-            puntos.push(Vec2::new(x, y));
-        }
-
-        let color = desaturar(
-            color_hsv(hue + i as f32 / franjas as f32 * 0.38 + tiempo * 0.018, 0.9, 1.0),
-            gris,
-        );
-        malla.line(
-            &puntos,
-            10.0 + p * 9.0,
-            con_alfa(color, 0.030 + p * 0.018),
-        )?;
-        malla.line(
-            &puntos,
-            1.2 + p * 1.8,
-            con_alfa(color, 0.38),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_nebulosas_neon(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    for i in 0..5 {
-        let f = i as f32;
-        let centro = Vec2::new(
-            ANCHO as f32 * (0.16 + (i % 3) as f32 * 0.34)
-                + (tiempo * (0.12 + f * 0.018) + f).sin() * 42.0,
-            ALTO as f32 * (0.20 + (i % 2) as f32 * 0.52)
-                + (tiempo * (0.09 + f * 0.013) + f * 1.7).cos() * 36.0,
-        );
-        let radio = 130.0 + f * 33.0 + (tiempo * 0.31 + f).sin() * 16.0;
-        let puntos = contorno_organico(centro, radio, tiempo, f * 2.4, 30);
-        let tono = desaturar(
-            color_hsv(hue + f * 0.19 + 0.52 + tiempo * 0.012, 0.86, 0.92),
-            gris,
-        );
-        let sombra = desaturar(
-            color_hsv(hue + f * 0.19 + 0.82, 0.78, 0.34),
-            gris,
-        );
-        malla.polygon(DrawMode::fill(), &puntos, con_alfa(sombra, 0.11 + p * 0.07))?;
-        malla.polygon(
-            DrawMode::stroke(3.0 + p * 2.5),
-            &puntos,
-            con_alfa(tono, 0.20 + p * 0.13),
-        )?;
-
-        let nucleo = centro
-            + Vec2::new(
-                (tiempo * 0.27 + f).cos() * radio * 0.18,
-                (tiempo * 0.23 + f).sin() * radio * 0.14,
-            );
-        malla.circle(
-            DrawMode::fill(),
-            nucleo,
-            5.0 + (tiempo * 0.9 + f).sin().abs() * 7.0,
-            1.0,
-            con_alfa(tono, 0.32),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_rejilla_crt(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    let color = desaturar(color_hsv(hue + 0.14, 0.62, 0.82), gris);
-    let paso_x = 64.0;
-    let paso_y = 64.0;
-    let desplazamiento = (tiempo * 9.0).rem_euclid(paso_x);
-
-    for x in (-64..ANCHO + 64).step_by(paso_x as usize) {
-        let x = x as f32 + desplazamiento;
-        let curva = (tiempo * 0.20 + x * 0.008).sin() * 18.0 * p;
-        malla.line(
-            &[
-                Vec2::new(x - curva, 0.0),
-                Vec2::new(x + curva, ALTO as f32),
-            ],
-            1.0,
-            con_alfa(color, 0.055 + p * 0.025),
-        )?;
-    }
-
-    for y in (0..ALTO).step_by(paso_y as usize) {
-        let y = y as f32;
-        let mut puntos = Vec::with_capacity(19);
-        for i in 0..19 {
-            let x = i as f32 * ANCHO as f32 / 18.0;
-            let onda = (x * 0.012 - tiempo * 0.5 + y * 0.025).sin() * 7.0 * p;
-            puntos.push(Vec2::new(x, y + onda));
-        }
-        malla.line(
-            &puntos,
-            1.0,
-            con_alfa(color, 0.070 + p * 0.035),
-        )?;
-    }
-
-    for y in (0..ALTO).step_by(4) {
-        malla.line(
-            &[Vec2::new(0.0, y as f32), Vec2::new(ANCHO as f32, y as f32)],
-            1.0,
-            Color::new(0.02, 0.005, 0.04, 0.025),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_parallax(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    for capa in 0..3 {
-        let profundidad = capa as f32;
-        let cantidad = 3 + capa;
-        for forma in 0..cantidad {
-            let radio = 115.0 + profundidad * 52.0 + (forma % 3) as f32 * 36.0;
-            let ciclo = ANCHO as f32 + radio * 2.0;
-            let velocidad = 9.0 + profundidad * 14.0;
-            let x = (forma as f32 * ANCHO as f32 / cantidad as f32 - tiempo * velocidad)
-                .rem_euclid(ciclo)
-                - radio;
-            let y =
-                ALTO as f32 * (0.15 + (forma as f32 * 0.29 + profundidad * 0.17).rem_euclid(0.7));
-            let centro = Vec2::new(x, y);
-            let tono = hue + profundidad * 0.19 + 0.5;
-            let color = desaturar(color_hsv(tono + tiempo * 0.006, 0.55, 0.45), gris);
-            let puntos = contorno_organico(centro, radio, tiempo, forma as f32, 18);
-            for dx in [-radio * 2.0, 0.0, radio * 2.0] {
-                let desplazados: Vec<Vec2> = puntos
-                    .iter()
-                    .map(|punto| *punto + Vec2::new(dx, 0.0))
-                    .collect();
-                malla.polygon(
-                    DrawMode::fill(),
-                    &desplazados,
-                    con_alfa(color, (0.10 + profundidad * 0.025) * (1.0 - p * 0.25)),
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn dibujar_caleidoscopio(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    let brazos = 6 + 2 * (p * 3.99) as usize;
-    let centro = Vec2::new(ANCHO as f32 * 0.5, ALTO as f32 * 0.5);
-    let radio = ANCHO.max(ALTO) as f32 * 0.65;
-    let rotacion = tiempo * (0.025 + p * 0.04);
-    for i in 0..brazos {
-        let a0 = rotacion + i as f32 * TAU / brazos as f32;
-        let a1 = a0 + TAU / brazos as f32 * 0.42;
-        let punta0 = centro + Vec2::new(a0.cos(), a0.sin()) * radio;
-        let punta1 = centro + Vec2::new(a1.cos(), a1.sin()) * radio;
-        let color = desaturar(
-            color_hsv(hue + i as f32 / brazos as f32 + tiempo * 0.025, 0.85, 0.95),
-            gris,
-        );
-        malla.polygon(
-            DrawMode::fill(),
-            &[centro, punta0, punta1],
-            con_alfa(color, 0.035 + p * 0.04),
-        )?;
-        malla.line(
-            &[centro, punta0],
-            1.0 + p * 1.5,
-            con_alfa(color, 0.12 + p * 0.10),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_halftone(malla: &mut MeshBuilder, tiempo: f32, hue: f32, gris: f32) -> GameResult {
-    for y in (18..ALTO).step_by(13) {
-        let fila = y / 13;
-        let desfase = if fila % 2 == 0 { 0.0 } else { 21.0 };
-        for x in (0..ANCHO).step_by(42) {
-            let pulso = 0.5 + 0.5 * (tiempo * 0.5 + x as f32 * 0.015 + y as f32 * 0.01).sin();
-            let color = desaturar(
-                color_hsv(hue + 0.12 + x as f32 / ANCHO as f32 * 0.15, 0.55, 0.46),
-                gris,
-            );
-            malla.circle(
-                DrawMode::fill(),
-                Vec2::new(x as f32 + desfase, y as f32),
-                1.3 + pulso * 1.3,
-                0.7,
-                con_alfa(color, 0.18),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn dibujar_anillos(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    let intensidad = ((p - 0.15) / 0.85).clamp(0.0, 1.0);
-    if intensidad == 0.0 {
-        return Ok(());
-    }
-    let centro = Vec2::new(ANCHO as f32 * 0.5, ALTO as f32 * 0.5);
-    let radio_max = (ANCHO as f32).hypot(ALTO as f32) * 0.5;
-    let cantidad = 8 + (4.0 * intensidad) as usize;
+    let alto_franja = (alto() / cantidad as f32).ceil() + 1.0;
     for i in 0..cantidad {
-        let u = (tiempo * 0.30 + i as f32 / cantidad as f32).rem_euclid(1.0);
-        let alfa = 0.35 * intensidad * (u * std::f32::consts::PI).sin().max(0.0);
-        let radio = radio_max * u.powf(1.5);
-        if radio < 4.0 {
+        let t = i as f32 / (cantidad - 1) as f32;
+        malla.rectangle(
+            DrawMode::fill(),
+            Rect::new(0.0, (t * alto()).floor(), ancho(), alto_franja),
+            color(t),
+        )?;
+    }
+    Ok(())
+}
+
+/// Viñeta radial: anillos elípticos cuya opacidad crece hacia los bordes
+/// (equivale a escalar la imagen 48x27 con `smoothscale` en Python).
+fn vineta_radial(
+    malla: &mut MeshBuilder,
+    color: Color,
+    escala: f32,
+    d0: f32,
+    exponente: f32,
+) -> GameResult {
+    const ANILLOS: usize = 14;
+    const SEGMENTOS: usize = 40;
+    let centro = Vec2::new(ancho() * 0.5, alto() * 0.5);
+    let d_max = 1.01;
+    let paso = (d_max - d0) / ANILLOS as f32;
+    let punto = |d: f32, k: usize| {
+        let a = k as f32 * TAU / SEGMENTOS as f32;
+        centro + Vec2::new(a.cos() * ancho() * 0.705 * d, a.sin() * alto() * 0.705 * d)
+    };
+    for anillo in 0..ANILLOS {
+        let d_in = d0 + anillo as f32 * paso;
+        let d_out = d_in + paso;
+        let medio = (d_in + d_out) * 0.5;
+        let alfa = (((medio - d0) / (1.0 - d0)).clamp(0.0, 1.0).powf(exponente) * escala).min(1.0);
+        if alfa < 0.004 {
             continue;
         }
-        let color = desaturar(color_hsv(hue + u * 0.45 + tiempo * 0.05, 0.85, 1.0), gris);
-        malla.circle(
-            DrawMode::stroke(2.0 + 4.0 * u),
-            centro,
-            radio,
-            1.0,
-            con_alfa(color, alfa),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_manchas(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    p: f32,
-    gris: f32,
-) -> GameResult {
-    let visible = 1.0 - 0.3 * p;
-    for i in 0..6 {
-        let base_hue = hue + i as f32 / 6.0 + tiempo * 0.025;
-        let radio_base = 150.0 + i as f32 * 42.0;
-        let radio = radio_base
-            * (1.0 + 0.05 * p * (tiempo * (0.4 + i as f32 * 0.09) + i as f32 * 1.9).sin());
-        let centro = Vec2::new(
-            ANCHO as f32 * (0.18 + (i % 3) as f32 * 0.24),
-            ALTO as f32 * (0.22 + (i % 2) as f32 * 0.28),
-        );
-        let forma = contorno_organico(centro, radio, tiempo, i as f32 * 1.7, 24);
-        let relleno = desaturar(color_hsv(base_hue, 0.75, 0.85), gris);
-        let acento = desaturar(color_hsv(base_hue + 0.5, 0.85, 0.95), gris);
-        malla.polygon(DrawMode::fill(), &forma, con_alfa(relleno, 0.23 * visible))?;
-        malla.polygon(
-            DrawMode::stroke(3.0),
-            &forma,
-            con_alfa(acento, 0.32 * visible),
-        )?;
-
-        let brillo = centro + Vec2::new(-radio * 0.2, -radio * 0.24);
-        malla.ellipse(
-            DrawMode::fill(),
-            brillo,
-            radio * 0.34,
-            radio * 0.12,
-            0.8,
-            con_alfa(acento, 0.20 * visible),
-        )?;
-
-        if i % 2 == 0 {
-            let inicio = centro + Vec2::new(radio * 0.30, radio * 0.50);
-            let longitud = 55.0 + i as f32 * 10.0;
-            let onda = (tiempo * 2.0 + i as f32 * 2.1).sin() * 5.0;
-            malla.line(
-                &[
-                    inicio,
-                    inicio + Vec2::new(3.0, longitud * 0.55),
-                    inicio + Vec2::new(onda, longitud),
-                ],
-                5.0,
-                con_alfa(acento, 0.38 * visible),
-            )?;
+        let color = con_alfa(color, alfa);
+        for k in 0..SEGMENTOS {
+            let cuadro = [
+                punto(d_in, k),
+                punto(d_out, k),
+                punto(d_out, k + 1),
+                punto(d_in, k + 1),
+            ];
+            malla.polygon(DrawMode::fill(), &cuadro, color)?;
         }
     }
     Ok(())
 }
 
-fn dibujar_remolinos(malla: &mut MeshBuilder, tiempo: f32, hue: f32, gris: f32) -> GameResult {
-    for i in 0..3 {
-        let centro = Vec2::new(
-            ANCHO as f32 * (i as f32 + 1.0) / 3.0 - 80.0,
-            ALTO as f32 * 0.5 - 100.0,
-        );
-        let radio = 160.0 + i as f32 * 40.0;
-        let mut puntos = Vec::with_capacity(42);
-        for paso in 0..42 {
-            let t = paso as f32 / 41.0;
-            let angulo = tiempo * 0.8 + t * TAU * 2.8 + i as f32;
-            let distancia = 6.0 + t * radio;
-            puntos.push(centro + Vec2::new(angulo.cos(), angulo.sin()) * distancia);
-        }
-        for segmento in 0..puntos.len() - 1 {
-            let tono = hue + 0.18 + i as f32 * 0.16 + segmento as f32 / puntos.len() as f32 * 0.24;
-            let color = desaturar(color_hsv(tono + tiempo * 0.035, 0.88, 1.0), gris);
-            malla.line(
-                &puntos[segmento..=segmento + 1],
-                1.6 + segmento as f32 / puntos.len() as f32 * 2.0,
-                con_alfa(color, 0.48),
-            )?;
-        }
-    }
-    Ok(())
-}
+// ---------------------------------------------------------------------------
+// Trazo orgánico: contornos ondulados que imitan una pincelada caricaturesca
+// ---------------------------------------------------------------------------
 
-fn dibujar_lluvia(
-    malla: &mut MeshBuilder,
+fn punto_organico(
+    centro: Vec2,
+    radio: f32,
+    angulo: f32,
     tiempo: f32,
-    hue: f32,
-    nivel: u32,
-    p: f32,
-    gris: f32,
-    bandas: usize,
-) -> GameResult {
-    let max_caras = if bandas <= 8 {
-        24
-    } else if bandas <= 16 {
-        44
-    } else {
-        68
-    };
-    let cantidad = (6.0 + p * 62.0).round() as usize;
-    let cantidad = cantidad.min(max_caras);
-    for i in 0..cantidad {
-        dibujar_cara_lluvia(malla, tiempo, hue, nivel, p, gris, i)?;
-    }
-
-    let gotas = (12.0 + p * 44.0) as usize;
-    for i in 0..gotas {
-        let semilla = ruido(i as u32 * 17 + 5);
-        let x = semilla * ANCHO as f32;
-        let largo = 10.0 + ruido(i as u32 * 31 + 9) * 30.0;
-        let y = (ruido(i as u32 * 43 + 3) * (ALTO as f32 + largo) + tiempo * (65.0 + p * 150.0))
-            .rem_euclid(ALTO as f32 + largo)
-            - largo;
-        let tono = desaturar(
-            color_hsv(hue + i as f32 / 12.0 + tiempo * 0.05, 0.8, 1.0),
-            gris,
-        );
-        malla.line(
-            &[Vec2::new(x, y), Vec2::new(x - 1.0, y + largo)],
-            1.0 + (i % 3) as f32,
-            con_alfa(tono, 0.18 + p * 0.12),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_cara_lluvia(
-    malla: &mut MeshBuilder,
-    tiempo: f32,
-    hue: f32,
-    nivel: u32,
-    p: f32,
-    gris: f32,
-    indice: usize,
-) -> GameResult {
-    let semilla = indice as u32;
-    let fase = ruido(semilla * 29 + 7);
-    let velocidad = 38.0 + ruido(semilla * 13 + 19) * (50.0 + nivel as f32 * 3.0);
-    let tamano = 16.0 + ruido(semilla * 41 + 2) * 28.0;
-    let x_base = (fase * ANCHO as f32 + indice as f32 * 131.0).rem_euclid(ANCHO as f32);
-    let x = x_base + (tiempo * 1.1 + fase * TAU).sin() * 10.0;
-    let y = (ruido(semilla * 37 + 11) * (ALTO as f32 + tamano * 4.0) + tiempo * velocidad)
-        .rem_euclid(ALTO as f32 + tamano * 4.0)
-        - tamano * 2.0;
-    let centro = Vec2::new(x, y);
-    let color = desaturar(
-        color_hsv(hue + fase * 0.5 + tiempo * 0.05, 0.72, 0.98),
-        gris,
-    );
-    let tinta = desaturar(color_hsv(hue + fase * 0.5, 0.58, 0.14), gris);
-    let alfa = 0.48 + p * 0.18;
-    let ancho = tamano * 0.78;
-    let alto = tamano;
-
-    malla.line(
-        &[
-            centro - Vec2::new(0.0, alto * 1.7),
-            centro - Vec2::new(0.0, alto * 0.7),
-        ],
-        1.0 + tamano * 0.04,
-        con_alfa(color, alfa * 0.36),
-    )?;
-
-    let puntos_externos = contorno_organico(centro, tamano * 0.64, tiempo, fase * TAU, 12);
-    let puntos = puntos_externos
-        .iter()
-        .map(|punto| {
-            Vec2::new(
-                centro.x + (punto.x - centro.x) * 1.13,
-                centro.y + (punto.y - centro.y) * 1.16,
-            )
-        })
-        .collect::<Vec<_>>();
-    malla.polygon(DrawMode::fill(), &puntos, con_alfa(tinta, alfa * 0.9))?;
-    malla.polygon(DrawMode::fill(), &puntos_externos, con_alfa(color, alfa))?;
-
-    let ojos_y = centro.y - alto * 0.13;
-    for lado in [-1.0, 1.0] {
-        let ojo_x = centro.x + lado * ancho * 0.24;
-        malla.ellipse(
-            DrawMode::fill(),
-            Vec2::new(ojo_x, ojos_y),
-            ancho * 0.13,
-            alto * 0.12,
-            0.7,
-            con_alfa(Color::from_rgb(255, 246, 224), alfa * 0.92),
-        )?;
-        malla.circle(
-            DrawMode::fill(),
-            Vec2::new(ojo_x + (tiempo * 0.8 + fase).sin() * 1.6, ojos_y),
-            (tamano * 0.055).max(1.4),
-            0.6,
-            con_alfa(tinta, alfa),
-        )?;
-        let ceja_inicio = Vec2::new(ojo_x - ancho * 0.15, ojos_y - alto * 0.16);
-        let ceja_fin = Vec2::new(ojo_x + ancho * 0.15, ojos_y - alto * (0.20 + fase * 0.04));
-        malla.line(
-            &[ceja_inicio, ceja_fin],
-            (tamano * 0.07).max(1.4),
-            con_alfa(tinta, alfa),
-        )?;
-    }
-    malla.line(
-        &[
-            Vec2::new(centro.x, centro.y - alto * 0.03),
-            Vec2::new(centro.x - ancho * 0.05, centro.y + alto * 0.12),
-            Vec2::new(centro.x + ancho * 0.06, centro.y + alto * 0.15),
-        ],
-        (tamano * 0.055).max(1.0),
-        con_alfa(tinta, alfa * 0.8),
-    )?;
-    malla.ellipse(
-        DrawMode::fill(),
-        Vec2::new(centro.x, centro.y + alto * 0.30),
-        ancho * 0.18,
-        alto * (0.09 + 0.05 * (tiempo * 3.0 + fase * TAU).sin().abs()),
-        0.6,
-        con_alfa(tinta, alfa * 0.9),
-    )?;
-    Ok(())
-}
-
-fn dibujar_vineta(malla: &mut MeshBuilder, fuerza: f32) -> GameResult {
-    for i in 0..8 {
-        let margen = i as f32 * 18.0;
-        let alfa = fuerza * (0.035 + i as f32 * 0.012);
-        malla.rectangle(
-            DrawMode::stroke(17.0),
-            ggez::graphics::Rect::new(
-                margen,
-                margen,
-                ANCHO as f32 - margen * 2.0,
-                ALTO as f32 - margen * 2.0,
-            ),
-            Color::new(0.02, 0.005, 0.035, alfa),
-        )?;
-    }
-    Ok(())
-}
-
-fn dibujar_azul(malla: &mut MeshBuilder, tiempo: f32, gris: f32, nivel: u32) -> GameResult {
-    let tension = (nivel.saturating_sub(30) as f32 / 20.0).clamp(0.0, 1.0);
-    let bandas = 40;
-    for i in 0..bandas {
-        let t = i as f32 / (bandas - 1) as f32;
-        let color = desaturar(
-            Color::new(
-                0.078 * (1.0 - 0.42 * t),
-                0.447 * (1.0 - 0.42 * t),
-                0.871 * (1.0 - 0.42 * t),
-                1.0,
-            ),
-            gris,
-        );
-        let alto_banda = ALTO as f32 / bandas as f32;
-        malla.rectangle(
-            DrawMode::fill(),
-            ggez::graphics::Rect::new(0.0, i as f32 * alto_banda, ANCHO as f32, alto_banda + 1.0),
-            color,
-        )?;
-    }
-
-    let deriva = 1.0 + 0.6 * tension;
-    for i in 0..6 {
-        let f = i as f32;
-        let radio = ALTO as f32
-            * (0.28 + 0.06 * (i % 3) as f32)
-            * (1.0 + 0.05 * (tiempo * (0.33 + f * 0.07) + f * 1.9).sin());
-        let cx = ANCHO as f32 * (0.12 + 0.76 * ((f * 0.37).rem_euclid(1.0)))
-            + (tiempo * deriva * 0.07 + f * 2.3).sin() * ANCHO as f32 * 0.04;
-        let cy = ALTO as f32 * (0.15 + 0.70 * ((f * 0.53 + 0.1).rem_euclid(1.0)))
-            + (tiempo * deriva * 0.05 + f * 1.7).cos() * ALTO as f32 * 0.04;
-        let centro = Vec2::new(cx, cy);
-        let puntos = contorno_organico(centro, radio, tiempo * 0.3, f * 1.7, 28);
-        let color = if i % 2 == 0 {
-            Color::new(0.105, 0.604, 1.0, 0.09)
-        } else {
-            Color::new(0.017, 0.098, 0.20, 0.15)
-        };
-        malla.polygon(DrawMode::fill(), &puntos, desaturar(color, gris * 0.25))?;
-    }
-
-    let respiracion = 0.045 + 0.025 * (tiempo * 0.35).sin();
-    let parpadeo = (1.0 + 3.0 * tension) * (tiempo * 7.3).sin() * (tiempo * 2.9).sin() * 0.008;
-    malla.rectangle(
-        DrawMode::fill(),
-        ggez::graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
-        Color::new(
-            0.004,
-            0.031,
-            0.094,
-            (respiracion + parpadeo).clamp(0.0, 0.18),
-        ),
-    )?;
-    dibujar_vineta(malla, (0.55 + tension * 0.20).clamp(0.0, 0.8))
-}
-
-fn dibujar_estelas_infinito(malla: &mut MeshBuilder, tiempo: f32, gris: f32) -> GameResult {
-    for i in 0..16 {
-        let indice = i as f32;
-        let velocidad = 520.0 + ((i * 97) % 420) as f32;
-        let largo = 90.0 + ((i * 53) % 170) as f32;
-        let ciclo = ANCHO as f32 + largo * 2.0;
-        let x = (tiempo * velocidad + indice * 211.0).rem_euclid(ciclo) - largo;
-        let y = (indice * 67.0 + (tiempo * 0.9 + indice).sin() * 14.0).rem_euclid(ALTO as f32);
-        let color = desaturar(
-            color_hsv(0.83 + indice / 16.0 * 0.5 + tiempo * 0.04, 0.75, 1.0),
-            gris,
-        );
-        malla.line(
-            &[Vec2::new(x, y), Vec2::new(x - largo, y + largo * 0.28)],
-            2.0 + (i % 3) as f32,
-            con_alfa(color, 0.28),
-        )?;
-    }
-    Ok(())
+    fase: f32,
+    amplitud: f32,
+    asimetria: f32,
+) -> Vec2 {
+    let ondulacion = (angulo * 3.0 + fase).sin() * amplitud
+        + (angulo * 7.0 - fase * 1.7 + tiempo * 1.3).sin() * amplitud * 0.45
+        + (angulo * 1.5 + tiempo * 0.6 + fase).sin() * amplitud * 0.55
+        + (angulo * 2.0 + fase * 0.6).sin() * asimetria;
+    let r = radio * (1.0 + ondulacion).max(0.22);
+    centro + Vec2::new(angulo.cos(), angulo.sin()) * r
 }
 
 fn contorno_organico(
@@ -711,20 +256,1132 @@ fn contorno_organico(
     tiempo: f32,
     fase: f32,
     cantidad: usize,
+    amplitud: f32,
+    asimetria: f32,
 ) -> Vec<Vec2> {
     (0..cantidad)
         .map(|i| {
-            let angulo = i as f32 * TAU / cantidad as f32;
-            let onda = (angulo * 3.0 + fase).sin() * 0.16
-                + (angulo * 7.0 - fase + tiempo * 0.4).sin() * 0.07
-                + (angulo * 1.5 + tiempo * 0.2 + fase).sin() * 0.09;
-            let r = radio * (1.0 + onda).max(0.55);
-            Vec2::new(centro.x + angulo.cos() * r, centro.y + angulo.sin() * r)
+            punto_organico(
+                centro,
+                radio,
+                i as f32 * TAU / cantidad as f32,
+                tiempo,
+                fase,
+                amplitud,
+                asimetria,
+            )
         })
         .collect()
 }
 
+/// Mancha con contorno ondulado: la unidad básica de "pincelada" del fondo.
+fn mancha_organica(
+    malla: &mut MeshBuilder,
+    centro: Vec2,
+    radio: f32,
+    color: Color,
+    alfa: f32,
+    tiempo: f32,
+    fase: f32,
+    puntos: usize,
+    asimetria: f32,
+) -> GameResult {
+    let pts = contorno_organico(centro, radio, tiempo, fase, puntos, 0.42, asimetria);
+    malla.polygon(DrawMode::fill(), &pts, con_alfa(color, alfa))?;
+    Ok(())
+}
+
+/// Línea de contorno tipo tinta, exagerando el borde de la mancha.
+fn trazo_contorno(
+    malla: &mut MeshBuilder,
+    centro: Vec2,
+    radio: f32,
+    color: Color,
+    alfa: f32,
+    tiempo: f32,
+    fase: f32,
+    grosor: f32,
+) -> GameResult {
+    let pts = contorno_organico(centro, radio * 1.05, tiempo, fase, 20, 0.5, 0.15);
+    malla.polygon(DrawMode::stroke(grosor), &pts, con_alfa(color, alfa))?;
+    Ok(())
+}
+
+/// Contorno oscuro tipo "tinta de cómic".
+fn trazo_tinta(
+    malla: &mut MeshBuilder,
+    centro: Vec2,
+    radio: f32,
+    alfa: f32,
+    tiempo: f32,
+    fase: f32,
+    grosor: f32,
+    gris: f32,
+) -> GameResult {
+    let pts = contorno_organico(centro, radio * 1.08, tiempo, fase, 34, 0.48, 0.14);
+    malla.polygon(DrawMode::stroke(grosor), &pts, con_alfa(tinta(gris), alfa))?;
+    Ok(())
+}
+
+fn elipse_rotada(centro: Vec2, rx: f32, ry: f32, grados: f32) -> Vec<Vec2> {
+    let (s, c) = grados.to_radians().sin_cos();
+    (0..24)
+        .map(|i| {
+            let a = i as f32 * TAU / 24.0;
+            let x = a.cos() * rx;
+            let y = a.sin() * ry;
+            centro + Vec2::new(x * c + y * s, -x * s + y * c)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Etapa A: cielo y parallax
+// ---------------------------------------------------------------------------
+
+fn dibujar_cielo(malla: &mut MeshBuilder, hue_base: f32, gris: f32, bandas: usize) -> GameResult {
+    let arriba = hsv(hue_base - 0.04, 0.4, 0.97, gris);
+    let abajo = hsv(hue_base + 0.05, 0.3, 0.8, gris);
+    franjas(malla, bandas.clamp(2, 48), |t| mezclar(arriba, abajo, t))
+}
+
+fn dibujar_parallax(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    gris: f32,
+) -> GameResult {
+    // (velocidad, radio_base, saturación, valor)
+    const CAPAS: [(f32, f32, f32, f32); 3] = [
+        (0.025, 0.12, 0.20, 0.10),
+        (0.055, 0.22, 0.30, 0.14),
+        (0.10, 0.34, 0.42, 0.18),
+    ];
+    let ancho = ancho();
+    let alto = alto();
+    for (indice, &(velocidad, radio_base, saturacion, valor)) in CAPAS.iter().enumerate() {
+        let i = indice as f32;
+        let tono = hue_base + i * 0.19 + 0.5;
+        let color = hsv(tono, saturacion, valor, gris);
+        let acento = hsv(tono + 0.12, saturacion, (valor + 0.12).min(1.0), gris);
+        // En Python toda la capa lleva set_alpha(62 + indice * 17).
+        let alfa = a255(62.0 + i * 17.0);
+        for forma in 0..4 {
+            let f = forma as f32;
+            let radio = (ancho * radio_base * (0.72 + (forma % 3) as f32 * 0.22)).floor();
+            let paso = ancho + radio * 2.0;
+            let x = (f * ancho / 2.0 - tiempo * ancho * velocidad).rem_euclid(paso) - radio;
+            let y = alto * (0.18 + (f * 0.29 + i * 0.17).rem_euclid(0.68));
+            for centro_x in [x - paso, x, x + paso] {
+                if centro_x + radio * 1.7 < 0.0 || centro_x - radio * 1.7 > ancho {
+                    continue;
+                }
+                let centro = Vec2::new(centro_x, y);
+                let pts = contorno_organico(
+                    centro,
+                    radio,
+                    tiempo * (0.25 + velocidad),
+                    i * 2.4 + f,
+                    18,
+                    0.26,
+                    0.12,
+                );
+                malla.polygon(DrawMode::fill(), &pts, con_alfa(color, alfa))?;
+
+                let alto_el = (radio / 4.0).floor().max(6.0);
+                malla.ellipse(
+                    DrawMode::fill(),
+                    Vec2::new(centro_x + radio / 6.0, y - radio / 2.0 + alto_el / 2.0),
+                    radio / 2.0,
+                    alto_el / 2.0,
+                    TOL,
+                    con_alfa(acento, alfa * a255(180.0)),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Etapa B: caleidoscopio, halftone, anillos y bloques
+// ---------------------------------------------------------------------------
+
+fn dibujar_caleidoscopio(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    // El caleidoscopio gana brazos con el nivel: 6, 8, 10, 12.
+    let brazos = 6 + 2 * ((p * 3.99) as usize);
+    let centro = Vec2::new(ancho() * 0.5, alto() * 0.5);
+    let radio = ANCHO.max(ALTO) as f32 * 0.65;
+    let rotacion = tiempo * 0.12;
+    let sector = TAU / brazos as f32;
+
+    for brazo in 0..brazos {
+        let b = brazo as f32;
+        let ang_ini = rotacion + b * sector;
+        let ang_fin = ang_ini + sector * 0.72;
+        let hue = hue_base + b / brazos as f32 * 0.6 + tiempo * 0.03;
+        let color = hsv(hue, 0.7, 0.9, gris);
+        let pulso = radio * (0.75 + (tiempo * 1.5 + b).sin() * 0.2);
+
+        let mut pts = Vec::with_capacity(12);
+        pts.push(centro);
+        for k in 0..=10 {
+            let a = ang_ini + (ang_fin - ang_ini) * (k as f32 / 10.0);
+            pts.push(centro + Vec2::new(a.cos(), a.sin()) * pulso);
+        }
+        malla.polygon(DrawMode::fill(), &pts, con_alfa(color, a255(26.0)))?;
+        // Filo de cada cuña ligeramente marcado, como viñetas recortadas.
+        malla.polygon(
+            DrawMode::stroke(2.0),
+            &pts,
+            con_alfa(hsv(hue, 0.9, 0.6, gris), a255(22.0)),
+        )?;
+    }
+    Ok(())
+}
+
+fn dibujar_halftone(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    gris: f32,
+) -> GameResult {
+    const PASO: i32 = 52;
+    const CUBETAS: usize = 12;
+    // Un color por "cubeta" horizontal, como en Python.
+    let colores: Vec<Color> = (0..CUBETAS)
+        .map(|b| {
+            con_alfa(
+                hsv(
+                    hue_base + (b as f32 + 0.5) / CUBETAS as f32 * 0.15 + tiempo * 0.02,
+                    0.4,
+                    0.4,
+                    gris,
+                ),
+                a255(26.0),
+            )
+        })
+        .collect();
+
+    for (fila, y) in (-PASO..ALTO as i32 + PASO).step_by(PASO as usize).enumerate() {
+        // Las filas impares se desplazan medio paso (patrón de tresbolillo).
+        let desfase = if fila % 2 == 1 { PASO / 2 } else { 0 };
+        for x in (-PASO..ANCHO as i32 + PASO).step_by(PASO as usize) {
+            let cx = (x + desfase) as f32;
+            let cy = y as f32;
+            let onda = (cx * 0.01 + tiempo * 0.4).sin() + (cy * 0.013 - tiempo * 0.3).cos();
+            let radio = (3.2 + onda * 1.6).max(1.5).floor();
+            let cubeta = ((cx / ancho() * CUBETAS as f32) as i32).clamp(0, CUBETAS as i32 - 1);
+            malla.circle(
+                DrawMode::fill(),
+                Vec2::new(cx, cy),
+                radio,
+                TOL,
+                colores[cubeta as usize],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Anillos concéntricos que nacen en el centro y se expanden (túnel hipnótico).
+fn dibujar_anillos(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    let intensidad = (p - ANILLOS_P_MIN) / (1.0 - ANILLOS_P_MIN);
+    if intensidad <= 0.0 {
+        return Ok(());
+    }
+    let n = 8 + (4.0 * intensidad) as usize;
+    let centro = Vec2::new((ANCHO / 2) as f32, (ALTO / 2) as f32);
+    let radio_max = ancho().hypot(alto()) * 0.5;
+    for i in 0..n {
+        let u = (tiempo * 0.30 + i as f32 / n as f32).rem_euclid(1.0);
+        let alfa = a255(90.0) * intensidad * (u * PI).sin();
+        if alfa < a255(4.0) {
+            continue;
+        }
+        let radio = (radio_max * u.powf(1.5)).floor();
+        if radio < 4.0 {
+            continue;
+        }
+        let color = hsv(hue_base + u * 0.45 + tiempo * 0.05, 0.85, 1.0, gris);
+        malla.circle(
+            DrawMode::stroke(2.0 + (4.0 * u).floor()),
+            centro,
+            radio,
+            TOL,
+            con_alfa(color, alfa),
+        )?;
+    }
+    Ok(())
+}
+
+/// Las 6 manchas grandes con contorno de tinta, arco de acento y goteo.
+fn dibujar_bloques(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    p: f32,
+    gris: f32,
+) -> GameResult {
+    let visible = 1.0 - 0.3 * p; // las manchas se atenúan para dar paso a las caras
+    for i in 0..6 {
+        let f = i as f32;
+        let hue = hue_base + f / 6.0 + tiempo * 0.025;
+        let color = hsv(hue, 0.75, 0.85, gris);
+        let color_pop = hsv(hue + 0.5, 0.85, 0.95, gris);
+        let radio_base = 150.0 + f * 42.0;
+        // Respiración: cada forma late a su propio ritmo (nunca sincronizadas).
+        let radio = radio_base * (1.0 + 0.05 * p * (tiempo * (0.4 + f * 0.09) + f * 1.9).sin());
+        let centro = Vec2::new(
+            ancho() * (0.18 + (i % 3) as f32 * 0.24),
+            alto() * (0.22 + (i % 2) as f32 * 0.28),
+        );
+        let fase = f * 1.7;
+
+        mancha_organica(
+            malla,
+            centro,
+            radio,
+            color,
+            a255(58.0 * visible),
+            tiempo,
+            fase,
+            24,
+            0.18,
+        )?;
+        trazo_contorno(
+            malla,
+            centro,
+            radio,
+            color_pop,
+            a255(80.0 * visible),
+            tiempo,
+            fase,
+            3.0,
+        )?;
+        trazo_tinta(
+            malla,
+            centro,
+            radio,
+            a255(110.0 * visible),
+            tiempo,
+            fase,
+            5.0,
+            gris,
+        )?;
+
+        // Arco de acento (pygame.draw.arc: ángulos antihorarios, eje y invertido).
+        let a0 = (20.0 + f * 18.0 + tiempo * 14.0).to_radians();
+        let a1 = (190.0 + f * 18.0 + tiempo * 14.0).to_radians();
+        let radio_arco = radio + 9.0 - 6.0;
+        let arco: Vec<Vec2> = (0..=24)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * (k as f32 / 24.0);
+                centro + Vec2::new(a.cos(), -a.sin()) * radio_arco
+            })
+            .collect();
+        malla.line(&arco, 12.0, con_alfa(color_pop, a255(130.0 * visible)))?;
+
+        if i % 2 == 0 {
+            dibujar_goteo(
+                malla,
+                centro.x + radio * 0.3,
+                centro.y + radio * 0.6,
+                90.0 + f * 10.0,
+                hue + 0.5,
+                tiempo,
+                f * 2.1,
+                gris,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Chorro de pintura cayendo, con ancho decreciente y gota final.
+fn dibujar_goteo(
+    malla: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+    longitud: f32,
+    hue: f32,
+    tiempo: f32,
+    fase: f32,
+    gris: f32,
+) -> GameResult {
+    let grosor = 6.0_f32;
+    let avance = (tiempo * 0.5 + fase).sin() * 0.5 + 0.5;
+    let largo_actual = longitud * (0.3 + avance * 0.7);
+    let color = hsv(hue, 0.75, 0.9, gris);
+
+    const SEGMENTOS: usize = 18;
+    for i in 0..SEGMENTOS {
+        let t = i as f32 / SEGMENTOS as f32;
+        if t * longitud > largo_actual {
+            break;
+        }
+        let alfa = 150.0 * (1.0 - t * 0.6);
+        let ancho_seg = (grosor * (1.0 - t * 0.7)).floor().max(1.0);
+        let py = y + (t * longitud).floor();
+        malla.line(
+            &[Vec2::new(x, py), Vec2::new(x, py + 6.0)],
+            ancho_seg,
+            con_alfa(color, a255(alfa)),
+        )?;
+    }
+    malla.circle(
+        DrawMode::fill(),
+        Vec2::new(x, y + largo_actual.min(longitud)),
+        (grosor - 1.0).max(3.0),
+        TOL,
+        con_alfa(color, a255(190.0)),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Etapa C: remolinos
+// ---------------------------------------------------------------------------
+
+fn dibujar_remolinos(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    gris: f32,
+) -> GameResult {
+    for i in 0..3 {
+        let f = i as f32;
+        let hue = hue_base + 0.18 + f * 0.16 + tiempo * 0.035;
+        let radio = 160.0 + f * 40.0;
+        // En Python (x, y) es la esquina de la capa de lado 2*radio.
+        let esquina = Vec2::new(
+            (ANCHO / 3) as f32 * (f + 1.0) - 80.0,
+            (ALTO / 2) as f32 - 100.0,
+        );
+        dibujar_remolino(malla, esquina + Vec2::splat(radio), radio, hue, tiempo, i, gris)?;
+    }
+    Ok(())
+}
+
+/// Espiral con grosor pulsante y goteo final, como una pincelada de acrílico.
+fn dibujar_remolino(
+    malla: &mut MeshBuilder,
+    centro: Vec2,
+    radio: f32,
+    hue: f32,
+    tiempo: f32,
+    indice: usize,
+    gris: f32,
+) -> GameResult {
+    let pasos = ((radio * 0.45) as usize).clamp(30, 70);
+    let ts: Vec<f32> = (0..=pasos).map(|k| k as f32 / pasos as f32).collect();
+
+    for hilo in 0..HILOS_REMOLINO {
+        let h = hilo as f32;
+        let fase_hilo = h * (TAU / HILOS_REMOLINO as f32);
+        let puntos: Vec<Vec2> = ts
+            .iter()
+            .map(|&t| {
+                let onda_brazo = (t * TAU * 2.0 + tiempo).sin() * 0.25;
+                let distancia =
+                    8.0 + t * (radio - 16.0) + (t * 14.0 + tiempo * 2.0).sin() * (radio * 0.03);
+                let giro = t * TAU * VUELTAS_REMOLINO
+                    + tiempo * (1.3 + indice as f32 * 0.4)
+                    + onda_brazo
+                    + fase_hilo;
+                centro + Vec2::new(giro.cos(), giro.sin()) * distancia
+            })
+            .collect();
+
+        // El color se refresca cada 4 segmentos: grupos [1..3], [4..7], [8..11], ...
+        let mut inicio = 1usize;
+        while inicio <= pasos {
+            let fin = if inicio == 1 { 3usize } else { inicio + 3 };
+            let fin = fin.min(pasos);
+            let color = hsv(
+                hue + inicio as f32 / pasos as f32 * 0.4
+                    + h / HILOS_REMOLINO as f32 * 0.18
+                    + tiempo * 0.05,
+                0.85,
+                1.0,
+                gris,
+            );
+            let grosor =
+                ((6.0 * (1.0 - ts[inicio]) + 2.0 * (tiempo * 3.0 + h).sin()).trunc() + 1.0).max(1.0);
+            malla.line(
+                &puntos[inicio - 1..=fin],
+                grosor,
+                con_alfa(color, a255(170.0)),
+            )?;
+            inicio = fin + 1;
+        }
+
+        // Gota de pintura al final del brazo, con leve caída animada.
+        let caida = (tiempo * 0.8 + fase_hilo).sin().abs() * radio * 0.12;
+        let color_gota = hsv(hue + 0.5 + h * 0.1, 0.9, 1.0, gris);
+        let fin = puntos[pasos];
+        malla.circle(
+            DrawMode::fill(),
+            Vec2::new(fin.x, fin.y + caida),
+            (radio * 0.035).max(2.0),
+            TOL,
+            con_alfa(color_gota, a255(150.0)),
+        )?;
+    }
+
+    malla.circle(
+        DrawMode::fill(),
+        centro,
+        (radio * 0.07).max(5.0),
+        TOL,
+        con_alfa(hsv(hue, 0.6, 1.0, gris), a255(170.0)),
+    )?;
+    malla.circle(
+        DrawMode::stroke(2.0),
+        centro,
+        (radio * 0.12).max(9.0),
+        TOL,
+        con_alfa(hsv(hue + 0.5, 0.9, 1.0, gris), a255(90.0)),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Partículas abstractas (ParticulaAbstracta.dibujar)
+// ---------------------------------------------------------------------------
+
+fn dibujar_particula(
+    malla: &mut MeshBuilder,
+    particula: &ParticulaAbstracta,
+    tiempo: f32,
+    gris: f32,
+) -> GameResult {
+    // El struct no guarda fase2/secciones/giro: se derivan de hue y fase.
+    let fase = particula.fase;
+    let fase2 = fase * 1.7 + particula.hue * TAU;
+    let secciones = 6 + ((particula.hue.rem_euclid(1.0) * 5.0) as usize % 5);
+    let giro = 0.7 + (fase / TAU).rem_euclid(1.0) * 0.9;
+
+    let hue_base = particula.hue + tiempo * 0.02;
+    let radio = particula.radio + (tiempo * 2.0 + fase).sin() * 8.0;
+    let centro = particula.posicion;
+
+    // Mancha principal con borde ondulado, contorno y tinta oscura.
+    mancha_organica(
+        malla,
+        centro,
+        radio,
+        hsv(hue_base, 0.7, 0.95, gris),
+        a255(82.0),
+        tiempo,
+        fase,
+        18,
+        0.16,
+    )?;
+    trazo_contorno(
+        malla,
+        centro,
+        radio,
+        hsv(hue_base, 0.85, 0.55, gris),
+        a255(100.0),
+        tiempo,
+        fase,
+        3.0,
+    )?;
+    trazo_tinta(malla, centro, radio, a255(130.0), tiempo, fase, 4.0, gris)?;
+
+    // Salpicaduras de color complementario (efecto psicodélico "pop").
+    let hue_complementario = hue_base + 0.5;
+    for i in 0..secciones {
+        let fi = i as f32;
+        let n = secciones as f32;
+        let angulo = fase2 + fi * (TAU / n) + tiempo * giro;
+        let distancia = 5.0 + fi * (radio / n) * 0.75;
+        let desplazamiento = Vec2::new(angulo.cos(), angulo.sin()) * distancia;
+        let hue_punto = if i % 3 == 0 {
+            hue_complementario
+        } else {
+            hue_base + fi / n * 0.28
+        };
+        let radio_punto = (radio * 0.2 - fi * 0.35).floor().max(3.0);
+        mancha_organica(
+            malla,
+            centro + desplazamiento,
+            radio_punto,
+            hsv(hue_punto, 0.8, 0.95, gris),
+            a255(200.0),
+            tiempo * 1.4,
+            fase + fi,
+            10,
+            0.12,
+        )?;
+    }
+
+    malla.circle(
+        DrawMode::stroke(2.0),
+        centro,
+        radio * 0.85,
+        TOL,
+        con_alfa(hsv(hue_base, 0.5, 0.85, gris), a255(35.0)),
+    )?;
+
+    // Brillo tipo "cel-shading": óvalo blanco desplazado y ligeramente girado.
+    let brillo_pos = centro
+        + Vec2::new(
+            -radio * 0.32,
+            -radio * 0.38 + (tiempo * 1.5 + fase).sin() * 3.0,
+        );
+    let inclinacion = fase.to_degrees().rem_euclid(40.0) - 20.0;
+    let brillo = elipse_rotada(brillo_pos, radio * 0.35, radio * 0.21, inclinacion);
+    malla.polygon(
+        DrawMode::fill(),
+        &brillo,
+        con_alfa(desaturar(Color::from_rgb(255, 255, 255), gris), a255(60.0)),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Lluvia de caras pensativas
+// ---------------------------------------------------------------------------
+
+struct CaraLluvia {
+    tam: usize,
+    k6: usize,
+    centro: Vec2,
+    r: f32,
+    alto_sprite: f32,
+    vy: f32,
+    grados: f32,
+}
+
+fn estilo_de(p: f32) -> usize {
+    if p < 0.34 {
+        0
+    } else if p < 0.67 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Identificador de cada cara del "pool" (3 tamaños x 6 matices).
+fn semilla_sprite(tam: usize, k6: usize) -> u32 {
+    (tam * NUM_HUES_CARA + k6) as u32
+}
+
+fn fase_sprite(semilla: u32) -> f32 {
+    ruido(semilla * 977 + 13) * TAU
+}
+
+fn hue_sprite(semilla: u32) -> f32 {
+    let k = (semilla as usize % NUM_HUES_CARA) as f32;
+    k / NUM_HUES_CARA as f32 + (ruido(semilla * 53 + 7) - 0.5) * 0.06
+}
+
+fn dibujar_lluvia(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    hue_base: f32,
+    nivel: u32,
+    p: f32,
+    gris: f32,
+    bandas: usize,
+) -> GameResult {
+    if nivel < 1 || nivel >= NIVEL_AZUL {
+        return Ok(());
+    }
+    let ancho = ancho();
+    let alto = alto();
+    let estilo = estilo_de(p);
+    let distorsion = (p * 9.0).round() / 9.0;
+    let paleta: Vec<Color> = (0..12)
+        .map(|k| hsv(hue_base + k as f32 / 12.0 + tiempo * 0.05, 0.8, 1.0, gris))
+        .collect();
+
+    // Tope de caras según la calidad gráfica (bandas).
+    let max_caras = if bandas <= 8 {
+        24
+    } else if bandas <= 16 {
+        44
+    } else {
+        CARAS_MAX as usize
+    };
+    let cantidad = ((CARAS_MIN + p * (CARAS_MAX - CARAS_MIN)) as usize).min(max_caras);
+
+    let caras: Vec<CaraLluvia> = (0..cantidad)
+        .map(|i| {
+            let n = |k: u32| ruido(i as u32 * 16 + k);
+            let sorteo = n(0);
+            let tam = if sorteo < 0.45 {
+                0
+            } else if sorteo < 0.80 {
+                1
+            } else {
+                2
+            };
+            let k6 = ((n(1) * NUM_HUES_CARA as f32) as usize).min(NUM_HUES_CARA - 1);
+            let radio_tam = TAMANOS_CARA[tam];
+            let r = (radio_tam * ESCALA_ESTILO[estilo]).floor();
+            let alto_sprite = (r * 3.7).floor();
+            let vy = (70.0 + radio_tam * 3.2) * (0.85 + 0.3 * n(2));
+            let fase = n(3) * TAU;
+            // Cada cara cae en bucle: entra por arriba y sale por abajo.
+            let ciclo = alto + alto_sprite * 2.0;
+            let y = (n(4) * ciclo + tiempo * vy).rem_euclid(ciclo) - alto_sprite;
+            let x = n(5) * ancho + (tiempo * 1.1 + fase).sin() * 10.0;
+            // Balanceo: cuadro de giro entre -12° y 12°.
+            let giro = ((tiempo * 1.5 + fase).sin() + 1.0) / 2.0;
+            let cuadro = ((giro * (ANGULOS_CARA.len() - 1) as f32 + 0.5) as usize)
+                .min(ANGULOS_CARA.len() - 1);
+            CaraLluvia {
+                tam,
+                k6,
+                centro: Vec2::new(x, y),
+                r,
+                alto_sprite,
+                vy,
+                grados: ANGULOS_CARA[cuadro],
+            }
+        })
+        .collect();
+
+    // Eco: rastro que se derrite detrás de las caras (a partir de cierto nivel).
+    if p >= ECO_P_MIN {
+        dibujar_eco(malla, &caras, p, estilo, distorsion, gris)?;
+    }
+
+    // Hilos finos de lluvia de colores.
+    let ng = (GOTAS_MAX as f32 * (0.25 + 0.75 * p)) as usize;
+    for i in 0..ng {
+        let n = |k: u32| ruido(i as u32 * 8 + k + 100_000);
+        let x = n(0) * ancho;
+        let y0 = n(1) * alto;
+        let vel = 260.0 + n(2) * 260.0;
+        let largo = (14.0 + n(3) * 20.0).floor();
+        let k = ((n(4) * 12.0) as usize).min(11);
+        let y = (y0 + vel * tiempo).rem_euclid(alto + largo) - largo;
+        // Línea con pendiente -5/34 recortada a `largo`.
+        malla.line(
+            &[Vec2::new(x, y), Vec2::new(x - 5.0 * largo / 34.0, y + largo)],
+            2.0,
+            con_alfa(paleta[k], a255(110.0)),
+        )?;
+    }
+
+    // Estelas verticales sobre cada cara.
+    for c in &caras {
+        let color = paleta[(c.tam * NUM_HUES_CARA + c.k6) % 12];
+        malla.rectangle(
+            DrawMode::fill(),
+            Rect::new(
+                c.centro.x.floor() - 1.0,
+                (c.centro.y - c.alto_sprite * 1.4).floor(),
+                2.0,
+                (c.alto_sprite * 0.95).floor(),
+            ),
+            con_alfa(color, a255(70.0)),
+        )?;
+    }
+
+    // Caras: las lejanas primero (de menor a mayor tamaño).
+    for tam in 0..3 {
+        for c in caras.iter().filter(|c| c.tam == tam) {
+            dibujar_cara(malla, c, estilo, distorsion, gris)?;
+        }
+    }
+    Ok(())
+}
+
+/// Aproximación sin estado del eco de Python (capa que solo se desvanece):
+/// siluetas translúcidas que quedan detrás de cada cara. Cuanto mayor es el
+/// nivel, más dura el rastro.
+fn dibujar_eco(
+    malla: &mut MeshBuilder,
+    caras: &[CaraLluvia],
+    p: f32,
+    estilo: usize,
+    distorsion: f32,
+    gris: f32,
+) -> GameResult {
+    let frac = ((p - ECO_P_MIN) / (1.0 - ECO_P_MIN)).clamp(0.0, 1.0);
+    let tau_eco = 0.10 + 0.30 * frac;
+    let e = estilo as f32;
+    for tam in 0..3 {
+        for c in caras.iter().filter(|c| c.tam == tam) {
+            let semilla = semilla_sprite(c.tam, c.k6);
+            let fase = fase_sprite(semilla);
+            let piel = hsv(hue_sprite(semilla), 0.62, 0.98, gris);
+            for k in (1..=3).rev() {
+                let atras = k as f32 * 0.05;
+                let alfa = a255(ALFA_CARA[c.tam])
+                    * a255(110.0 + 100.0 * frac)
+                    * (-atras / tau_eco).exp();
+                let centro = Vec2::new(c.centro.x, c.centro.y - c.vy * atras);
+                let pts = contorno_organico(
+                    centro,
+                    c.r,
+                    0.0,
+                    fase,
+                    14,
+                    0.05 + 0.035 * e + 0.2 * distorsion,
+                    0.05 + 0.03 * e + 0.18 * distorsion,
+                );
+                malla.polygon(DrawMode::fill(), &pts, con_alfa(piel, alfa))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Cara pensativa (ceja alzada, mirada arriba, mano en la barbilla y burbujas
+/// de pensamiento). Réplica de `_crear_cara`:
+/// estilo 0: cartoon sencillo.
+/// estilo 1: pupilas hipnóticas, lágrimas de pintura y aura.
+/// estilo 2: además se derrite por abajo y le sale un tercer ojo.
+fn dibujar_cara(
+    malla: &mut MeshBuilder,
+    c: &CaraLluvia,
+    estilo: usize,
+    distorsion: f32,
+    gris: f32,
+) -> GameResult {
+    let r = c.r;
+    let semilla = semilla_sprite(c.tam, c.k6);
+    let fase = fase_sprite(semilla);
+    let hue = hue_sprite(semilla);
+    let alfa_g = a255(ALFA_CARA[c.tam]);
+    // Alpha de cada elemento = su alpha propio x alpha de profundidad.
+    let al = |v: f32| a255(v) * alfa_g;
+    // Las caras más pequeñas omiten detalles que a ese tamaño no se ven.
+    let detalle = c.tam > 0;
+
+    let (sin_r, cos_r) = c.grados.to_radians().sin_cos();
+    let local = |x: f32, y: f32| {
+        c.centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r)
+    };
+    let u = |dx: f32, dy: f32| local(dx * r, dy * r);
+
+    let g = (r / 11.0).floor().max(2.0);
+    let piel = hsv(hue, 0.62, 0.98, gris);
+    let pop = hsv(hue + 0.5, 0.9, 1.0, gris);
+    let ink = tinta(gris);
+    let blanco = desaturar(Color::from_rgb(255, 255, 255), gris);
+    let e = estilo as f32;
+
+    // Aura psicodélica.
+    if estilo >= 1 {
+        malla.circle(
+            DrawMode::stroke((r / 9.0).floor().max(2.0)),
+            u(0.0, 0.0),
+            r * 1.16,
+            TOL,
+            con_alfa(pop, al(90.0)),
+        )?;
+    }
+
+    // Chorreones de la cara derritiéndose.
+    if estilo >= 2 {
+        let goteos = [
+            (-0.62, 0.35 + 0.35 * ruido(semilla * 31 + 1)),
+            (-0.15, 0.35 + 0.35 * ruido(semilla * 31 + 2)),
+            (0.62, 0.35 + 0.35 * ruido(semilla * 31 + 3)),
+        ];
+        let fino = (r * 0.15).floor();
+        for (grosor_g, color) in [(fino + 2.0 * g, ink), (fino, piel)] {
+            for &(dx, largo) in &goteos {
+                let fin = u(dx, 0.95 + largo);
+                malla.line(&[u(dx, 0.7), fin], grosor_g, con_alfa(color, al(255.0)))?;
+                malla.circle(
+                    DrawMode::fill(),
+                    fin,
+                    (grosor_g / 2.0).floor() + 1.0,
+                    TOL,
+                    con_alfa(color, al(255.0)),
+                )?;
+            }
+        }
+    }
+
+    // Cara con contorno orgánico y borde de tinta.
+    let pts: Vec<Vec2> = (0..36)
+        .map(|i| {
+            let p = punto_organico(
+                Vec2::ZERO,
+                r,
+                i as f32 / 36.0 * TAU,
+                0.0,
+                fase,
+                0.05 + 0.035 * e + 0.2 * distorsion,
+                0.05 + 0.03 * e + 0.18 * distorsion,
+            );
+            local(p.x, p.y)
+        })
+        .collect();
+    malla.polygon(DrawMode::fill(), &pts, con_alfa(piel, al(255.0)))?;
+    malla.polygon(DrawMode::stroke(g), &pts, con_alfa(ink, al(255.0)))?;
+
+    // Mejillas de color complementario.
+    if detalle {
+        for dx in [-0.62, 0.66] {
+            malla.circle(
+                DrawMode::fill(),
+                u(dx, 0.28),
+                (r * 0.2).floor().max(2.0),
+                TOL,
+                con_alfa(pop, al(110.0)),
+            )?;
+        }
+    }
+
+    // Ojos asimétricos mirando hacia arriba.
+    let ojos = [(-0.36, -0.10, 0.23), (0.38, -0.16, 0.29)];
+    for (indice, &(dx0, dy0, rel)) in ojos.iter().enumerate() {
+        let lado = if indice == 0 { -1.0 } else { 1.0 };
+        let idx = indice as f32;
+        let dx = dx0 + lado * (fase + idx).sin() * 0.14 * distorsion;
+        let dy = dy0 + (fase * 1.3 + idx).cos() * 0.12 * distorsion;
+        let er = (rel * r * (1.0 + lado * 0.25 * distorsion)).floor().max(3.0);
+        let (ox, oy) = (dx * r, dy * r);
+        let ojo = local(ox, oy);
+        let borde = (g - 1.0).max(2.0);
+
+        malla.circle(DrawMode::fill(), ojo, er, TOL, con_alfa(blanco, al(255.0)))?;
+        malla.circle(DrawMode::stroke(borde), ojo, er, TOL, con_alfa(ink, al(255.0)))?;
+
+        let (px, py) = (ox + (er * 0.22).floor(), oy - (er * 0.28).floor());
+        let pupila = local(px, py);
+        let pr = (er * 0.5).floor().max(2.0);
+        if estilo == 0 {
+            malla.circle(DrawMode::fill(), pupila, pr, TOL, con_alfa(ink, al(255.0)))?;
+            let reflejo = local(px - (pr / 3.0).floor(), py - (pr / 3.0).floor());
+            malla.circle(
+                DrawMode::fill(),
+                reflejo,
+                (pr / 3.0).floor().max(1.0),
+                TOL,
+                con_alfa(blanco, al(255.0)),
+            )?;
+        } else {
+            // Anillos hipnóticos.
+            let anillos = if estilo == 1 { 3 } else { 4 };
+            for j in 0..anillos {
+                let color = if j % 2 == 0 { pop } else { ink };
+                let radio_anillo = (pr * (1.0 - j as f32 / anillos as f32)).floor().max(1.0);
+                malla.circle(
+                    DrawMode::fill(),
+                    pupila,
+                    radio_anillo,
+                    TOL,
+                    con_alfa(color, al(255.0)),
+                )?;
+            }
+        }
+
+        // Lágrima de pintura.
+        if estilo >= 1 {
+            let largo_lagrima = (r * 0.5).floor();
+            let base = local(ox, oy + er);
+            let punta = local(ox, oy + er + largo_lagrima);
+            malla.line(&[base, punta], borde, con_alfa(pop, al(220.0)))?;
+            malla.circle(
+                DrawMode::fill(),
+                punta,
+                g.max(2.0),
+                TOL,
+                con_alfa(pop, al(220.0)),
+            )?;
+        }
+    }
+
+    // Tercer ojo.
+    if estilo >= 2 {
+        let tercero = u(0.0, -0.80);
+        let er = (r * 0.11).floor().max(3.0);
+        malla.circle(DrawMode::fill(), tercero, er, TOL, con_alfa(blanco, al(255.0)))?;
+        malla.circle(DrawMode::stroke(2.0), tercero, er, TOL, con_alfa(ink, al(255.0)))?;
+        malla.circle(
+            DrawMode::fill(),
+            tercero,
+            (er / 2.0).floor().max(1.0),
+            TOL,
+            con_alfa(pop, al(255.0)),
+        )?;
+    }
+
+    // Cejas: una alzada y otra más baja ("hmmm...").
+    let grosor_ceja = (r / 9.0).floor().max(2.0);
+    malla.line(&[u(-0.62, -0.50), u(-0.12, -0.66)], grosor_ceja, con_alfa(ink, al(255.0)))?;
+    malla.line(&[u(0.10, -0.60), u(0.68, -0.54)], grosor_ceja, con_alfa(ink, al(255.0)))?;
+
+    // Boquita torcida de duda.
+    let boca: Vec<Vec2> = (0..9)
+        .map(|k| {
+            let t = k as f32 / 8.0;
+            u(
+                -0.05 + 0.45 * t,
+                0.40 + (0.05 + 0.14 * distorsion) * (t * TAU * 1.5 + fase).sin(),
+            )
+        })
+        .collect();
+    malla.line(&boca, g, con_alfa(ink, al(255.0)))?;
+
+    // Mano en la barbilla.
+    let mano = u(0.26, 0.95);
+    let mr = (r * 0.32).floor();
+    malla.circle(
+        DrawMode::fill(),
+        mano,
+        mr,
+        TOL,
+        con_alfa(mezclar(piel, ink, 0.10), al(255.0)),
+    )?;
+    malla.circle(
+        DrawMode::stroke((g - 1.0).max(2.0)),
+        mano,
+        mr,
+        TOL,
+        con_alfa(ink, al(255.0)),
+    )?;
+    if detalle {
+        for dx in [-0.12, 0.0, 0.12] {
+            let (mx, my) = (0.26 * r + dx * r, 0.95 * r);
+            malla.line(
+                &[local(mx, my - r * 0.30), local(mx, my - r * 0.08)],
+                2.0,
+                con_alfa(ink, al(255.0)),
+            )?;
+        }
+
+        // Burbujas de pensamiento.
+        for (dx, dy, rel) in [(0.95, -1.05, 0.09), (1.15, -1.32, 0.13)] {
+            let burbuja = u(dx, dy);
+            let br = (rel * r).floor().max(2.0);
+            malla.circle(DrawMode::fill(), burbuja, br, TOL, con_alfa(blanco, al(235.0)))?;
+            malla.circle(DrawMode::stroke(2.0), burbuja, br, TOL, con_alfa(ink, al(255.0)))?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Modo azul (nivel 30 en adelante)
+// ---------------------------------------------------------------------------
+
+fn tono_azul(factor: f32) -> Color {
+    Color::new(
+        (AZUL_FONDO[0] * factor).min(255.0) / 255.0,
+        (AZUL_FONDO[1] * factor).min(255.0) / 255.0,
+        (AZUL_FONDO[2] * factor).min(255.0) / 255.0,
+        1.0,
+    )
+}
+
+fn dibujar_azul(malla: &mut MeshBuilder, tiempo: f32, gris: f32, nivel: u32) -> GameResult {
+    // 0 en el nivel 30 -> 1 al cabo de NIVELES_TENSION_AZUL niveles.
+    let tension =
+        (nivel.saturating_sub(NIVEL_AZUL) as f32 / NIVELES_TENSION_AZUL).clamp(0.0, 1.0);
+    let ancho = ancho();
+    let alto = alto();
+
+    franjas(malla, 40, |t| desaturar(tono_azul(1.0 - 0.42 * t), gris))?;
+
+    // Formas enormes, planas y lentas; alternan tonos claros y oscuros de azul.
+    let deriva = 1.0 + 0.6 * tension;
+    for i in 0..6 {
+        let f = i as f32;
+        let t_forma = tiempo * deriva;
+        // Cada forma respira con su propio periodo: nunca laten a la vez.
+        let radio = alto
+            * (0.28 + 0.06 * (i % 3) as f32)
+            * (1.0 + 0.05 * (tiempo * (0.33 + f * 0.07) + f * 1.9).sin());
+        let cx = ancho * (0.12 + 0.76 * (f * 0.37).rem_euclid(1.0))
+            + (t_forma * 0.07 + f * 2.3).sin() * ancho * 0.04;
+        let cy = alto * (0.15 + 0.70 * (f * 0.53 + 0.1).rem_euclid(1.0))
+            + (t_forma * 0.05 + f * 1.7).cos() * alto * 0.04;
+        let pts = contorno_organico(Vec2::new(cx, cy), radio, tiempo * 0.3, f * 1.7, 28, 0.12, 0.06);
+        let color = if i % 2 == 0 {
+            con_alfa(tono_azul(1.35), a255(20.0))
+        } else {
+            con_alfa(tono_azul(0.22), a255(36.0))
+        };
+        malla.polygon(DrawMode::fill(), &pts, desaturar(color, gris * 0.25))?;
+    }
+
+    // Luz que respira lentamente, con un parpadeo casi imperceptible.
+    let respiracion = 14.0 + 12.0 * (tiempo * 0.35).sin();
+    let parpadeo = (1.0 + 3.0 * tension) * (tiempo * 7.3).sin() * (tiempo * 2.9).sin();
+    malla.rectangle(
+        DrawMode::fill(),
+        Rect::new(0.0, 0.0, ancho, alto),
+        Color::new(
+            a255(1.0),
+            a255(8.0),
+            a255(24.0),
+            a255((respiracion + parpadeo).clamp(0.0, 45.0)),
+        ),
+    )?;
+
+    // Viñeta con latido (lub-dub) muy lento; se cierra un poco más con el nivel.
+    let fase = (tiempo * 1.5).rem_euclid(TAU);
+    let latido = fase.sin().max(0.0).powi(16) + 0.55 * (fase - 1.1).sin().max(0.0).powi(16);
+    let alfa = 150.0 + 70.0 * tension + (28.0 + 30.0 * tension) * latido;
+    vineta_radial(
+        malla,
+        Color::from_rgb(2, 12, 30),
+        a255(alfa.clamp(0.0, 255.0)),
+        0.30,
+        1.5,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Modo infinito: estelas de velocidad
+// ---------------------------------------------------------------------------
+
+fn dibujar_estelas_infinito(malla: &mut MeshBuilder, tiempo: f32, gris: f32) -> GameResult {
+    for i in 0..ESTELAS_INFINITO {
+        let f = i as f32;
+        let velocidad = 520.0 + ((i * 97) % 420) as f32;
+        let largo = 90.0 + ((i * 53) % 170) as f32;
+        let ciclo = ancho() + largo * 2.0;
+        let x = (tiempo * velocidad + f * 211.0).rem_euclid(ciclo) - largo;
+        let y = (f * 67.0 + (tiempo * 0.9 + f).sin() * 14.0).rem_euclid(alto());
+        let color = hsv(
+            HUE_FONDO_INFINITO + f / ESTELAS_INFINITO as f32 * 0.5 + tiempo * 0.04,
+            0.75,
+            1.0,
+            gris,
+        );
+        malla.line(
+            &[Vec2::new(x, y), Vec2::new(x - largo, y + largo * 0.28)],
+            2.0 + (i % 3) as f32,
+            con_alfa(color, a255(70.0)),
+        )?;
+    }
+    Ok(())
+}
+
+/// Hash determinista -> [0, 1]. (El LCG anterior daba valores casi idénticos
+/// para semillas consecutivas; este mezcla bien los bits.)
 fn ruido(semilla: u32) -> f32 {
-    let valor = semilla.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-    (valor >> 8) as f32 / 16_777_215.0
+    let mut x = semilla.wrapping_add(0x9E37_79B9);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    x = x.wrapping_mul(0xC2B2_AE35);
+    x ^= x >> 16;
+    (x >> 8) as f32 / 16_777_215.0
 }
