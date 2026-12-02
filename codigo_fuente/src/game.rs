@@ -456,6 +456,10 @@ pub struct Juego {
     seleccion_menu: usize,
     seleccion_pausa: usize,
     pantalla_completa: bool,
+
+    // --- Presentación CRT ---
+    imagen_escena: graphics::Image,
+    shader_crt: graphics::Shader,
 }
 
 impl Juego {
@@ -463,6 +467,16 @@ impl Juego {
     ) -> GameResult<Self> {
         let ajustes = Ajustes::cargar(ctx);
         ctx.gfx.set_mode(ajustes.modo_ventana(false))?;
+        let imagen_escena = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO as u32,
+            ALTO as u32,
+            1,
+        );
+        let shader_crt = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("../assets/shaders/crt.wgsl"))
+            .build(&ctx.gfx)?;
         let mut rng = match semilla {
             Some(s) => StdRng::seed_from_u64(s),
             None => StdRng::from_entropy(),
@@ -519,6 +533,8 @@ impl Juego {
             seleccion_menu: 0,
             seleccion_pausa: 0,
             pantalla_completa: false,
+            imagen_escena,
+            shader_crt,
         })
     }
 
@@ -1545,43 +1561,45 @@ impl EventHandler<GameError> for Juego {
     }
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
-        let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
-        // Coordenadas lógicas fijas: el lienzo se escala a la ventana real.
-        lienzo.set_screen_coordinates(graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32));
+        let coordenadas_logicas =
+            graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
+        let mut escena =
+            Canvas::from_image(ctx, self.imagen_escena.clone(), Color::BLACK);
+        escena.set_screen_coordinates(coordenadas_logicas);
 
         match self.estado {
-            EstadoJuego::Menu => self.dibujar_menu(ctx, &mut lienzo)?,
-            EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut lienzo, &self.recursos)?,
-            EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut lienzo)?,
-            EstadoJuego::Transicion => self.dibujar_partida(ctx, &mut lienzo)?,
+            EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena)?,
+            EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut escena, &self.recursos)?,
+            EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut escena)?,
+            EstadoJuego::Transicion => self.dibujar_partida(ctx, &mut escena)?,
             EstadoJuego::Pausa => {
-                self.dibujar_partida(ctx, &mut lienzo)?;
-                self.velo(ctx, &mut lienzo, 0.6)?;
-                self.texto_centrado(&mut lienzo, "PAUSA", 56.0, 150.0, Color::WHITE);
+                self.dibujar_partida(ctx, &mut escena)?;
+                self.velo(ctx, &mut escena, 0.6)?;
+                self.texto_centrado(&mut escena, "PAUSA", 56.0, 150.0, Color::WHITE);
                 let opciones: Vec<(String, bool)> = ["Continuar", "Ajustes", "Menú principal", "Salir"]
                     .iter()
                     .map(|t| (t.to_string(), true))
                     .collect();
-                self.dibujar_lista(ctx, &mut lienzo, &opciones, self.seleccion_pausa, 240.0)?;
+                self.dibujar_lista(ctx, &mut escena, &opciones, self.seleccion_pausa, 240.0)?;
             }
             EstadoJuego::GameOver => {
-                self.dibujar_partida(ctx, &mut lienzo)?;
+                self.dibujar_partida(ctx, &mut escena)?;
                 if let Some(imagen) = self.eventos.imagen_game_over(self.reloj_ms) {
-                    self.dibujar_imagen_evento(&mut lienzo, imagen, 1.0)?;
+                    self.dibujar_imagen_evento(&mut escena, imagen, 1.0)?;
                 } else {
                     let despertar = self.eventos.mostrar_despertar_game_over()
                         && self.dibujar_despertar_carboncillo(
                             ctx,
-                            &mut lienzo,
+                            &mut escena,
                             (self.reloj_ms / 1000.0) as f32,
                         )?;
                     if !despertar {
-                        self.velo(ctx, &mut lienzo, 0.55)?;
-                    self.texto_centrado(&mut lienzo, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110),
+                        self.velo(ctx, &mut escena, 0.55)?;
+                    self.texto_centrado(&mut escena, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110),
                         );
                     if self.modo_infinito {
                         self.texto_centrado(
-                            &mut lienzo,
+                            &mut escena,
                             format!("Puntaje {}   ·   Récord {}", self.puntaje, self.progreso.mejor_puntaje_infinito),
                             24.0,
                             262.0,
@@ -1589,24 +1607,32 @@ impl EventHandler<GameError> for Juego {
                         );
                     }
                     let pulso = 0.7 + 0.3 * ((self.reloj_ms / 1000.0) as f32 * 4.0).sin();
-                    self.texto_centrado(&mut lienzo, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso),
+                    self.texto_centrado(&mut escena, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso),
                         );
-                    self.texto_centrado(&mut lienzo, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7),
+                    self.texto_centrado(&mut escena, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7),
                         );
                     }
                 }
             }
             EstadoJuego::Victoria => {
-                self.dibujar_partida(ctx, &mut lienzo)?;
-                self.velo(ctx, &mut lienzo, 0.7)?;
-                self.texto_centrado(&mut lienzo, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255),
+                self.dibujar_partida(ctx, &mut escena)?;
+                self.velo(ctx, &mut escena, 0.7)?;
+                self.texto_centrado(&mut escena, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255),
                 );
-                self.texto_centrado(&mut lienzo, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220),
+                self.texto_centrado(&mut escena, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220),
                 );
-                self.texto_centrado(&mut lienzo, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8),
+                self.texto_centrado(&mut escena, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8),
                 );
             }
         }
+
+        escena.finish(ctx)?;
+
+        let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
+        lienzo.set_screen_coordinates(coordenadas_logicas);
+        lienzo.set_sampler(graphics::Sampler::nearest_clamp());
+        lienzo.set_shader(&self.shader_crt);
+        lienzo.draw(&self.imagen_escena, DrawParam::default());
         lienzo.finish(ctx)
     }
 
