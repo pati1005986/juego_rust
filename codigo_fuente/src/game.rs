@@ -10,6 +10,7 @@
 
 use crate::ajustes::Ajustes;
 use crate::assets::{Progreso, Recursos};
+use crate::caleidoscopio::AnimacionCaleidoscopio;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
 use crate::eventos::EventosVisuales;
 use crate::fondo::{self, ParticulaAbstracta};
@@ -449,6 +450,7 @@ pub struct Juego {
     cartel_nivel: i32,
     transicion_nivel: Option<TransicionNivel>,
     eventos: EventosVisuales,
+    animacion_caleidoscopio: Option<AnimacionCaleidoscopio>,
     entrada: EntradaJugador,
     sonidos_pendientes: Vec<Sonido>,
     ultimo_toque_abajo_ms: Option<f64>,
@@ -529,6 +531,7 @@ impl Juego {
             cartel_nivel: 0,
             transicion_nivel: None,
             eventos: EventosVisuales::default(),
+            animacion_caleidoscopio: None,
             entrada: EntradaJugador::default(),
             sonidos_pendientes: Vec::new(),
             ultimo_toque_abajo_ms: None,
@@ -573,7 +576,9 @@ impl Juego {
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
         self.estado = EstadoJuego::Jugando;
-        self.eventos.entrar_nivel(self.nivel, self.reloj_ms);
+        self.animacion_caleidoscopio = None;
+        self.eventos
+            .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
         self.guardar_nivel_historia(self.nivel);
     }
 
@@ -804,11 +809,24 @@ impl Juego {
         self.combo.reiniciar();
         self.estado = EstadoJuego::GameOver;
         self.eventos.iniciar_game_over(self.nivel, self.reloj_ms, self.modo_infinito);
+        self.animacion_caleidoscopio = if self.modo_infinito {
+            Some(AnimacionCaleidoscopio::nueva(
+                self.rng.gen(),
+                self.jugador.color,
+            ))
+        } else {
+            None
+        };
         // En la historia, perder devuelve al nivel 1 (como el original).
         self.guardar_nivel_historia(1);
     }
 
     fn actualizar_game_over(&mut self) {
+        if let Some(animacion) = &mut self.animacion_caleidoscopio {
+            if !animacion.terminada() {
+                animacion.actualizar(DT);
+            }
+        }
         for plataforma in &mut self.plataformas {
             plataforma.actualizar(DT);
         }
@@ -876,7 +894,8 @@ impl Juego {
             escena_anterior,
         });
         self.estado = EstadoJuego::Transicion;
-        self.eventos.entrar_nivel(self.nivel, self.reloj_ms);
+        self.eventos
+            .entrar_nivel(self.nivel, self.reloj_ms, self.modo_infinito);
         self.guardar_nivel_historia(self.nivel);
     }
 
@@ -1189,13 +1208,15 @@ impl Juego {
         }
         lienzo.draw(&Mesh::from_data(ctx, capas.build()), DrawParam::new());
 
-        if self.estado == EstadoJuego::Jugando {
+        if self.estado == EstadoJuego::Jugando && !self.modo_infinito {
             if let Some(id) = self.eventos.flashback_actual(self.reloj_ms) {
                 self.dibujar_imagen_evento(lienzo, id, 0.28)?;
             }
         }
         self.dibujar_hud(lienzo, tiempo);
-        self.dibujar_flashback_especial(ctx, lienzo, tiempo)?;
+        if !self.modo_infinito {
+            self.dibujar_flashback_especial(ctx, lienzo, tiempo)?;
+        }
         Ok(())
     }
 
@@ -1216,65 +1237,6 @@ impl Juego {
                 .color(Color::new(1.0, 1.0, 1.0, alfa)),
         );
         Ok(())
-    }
-
-    fn dibujar_despertar_carboncillo(
-        &self,
-        ctx: &mut Context,
-        lienzo: &mut Canvas,
-        tiempo: f32,
-    ) -> GameResult<bool> {
-        let Some(imagen) = self.recursos.retrato_carboncillo.as_ref() else {
-            return Ok(false);
-        };
-        let escala_x = ANCHO as f32 / imagen.width() as f32;
-        let escala_y = ALTO as f32 / imagen.height() as f32;
-        let cuadro = (tiempo * 4.44) as u32;
-        let temblor_x = (tiempo * 28.0).sin() * 2.0;
-        let temblor_y = (tiempo * 31.0).cos() * 2.0;
-        let tono = match cuadro % 4 {
-            0 => 0.88,
-            1 => 1.0,
-            2 => 0.80,
-            _ => 0.94,
-        };
-        lienzo.draw(
-            imagen,
-            DrawParam::new()
-                .dest(Vec2::new(temblor_x, temblor_y))
-                .scale(Vec2::new(escala_x, escala_y))
-                .color(Color::new(tono, tono, tono, 1.0)),
-        );
-
-        let mut textura = MeshBuilder::new();
-        textura.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
-            Color::new(0.01, 0.01, 0.015, 0.16),
-        )?;
-        for i in 0..28_u32 {
-            let semilla = cuadro
-                .wrapping_mul(2_246_822_519)
-                .wrapping_add(i.wrapping_mul(3_266_489_917));
-            let x = (semilla % ANCHO as u32) as f32;
-            let y = (semilla.rotate_left(11) % ALTO as u32) as f32;
-            let tamano = 1.0 + (semilla % 4) as f32;
-            let alfa = 0.08 + (semilla.rotate_left(5) % 12) as f32 / 100.0;
-            textura.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(x, y, tamano, tamano),
-                Color::new(0.94, 0.91, 0.82, alfa),
-            )?;
-        }
-        lienzo.draw(&Mesh::from_data(ctx, textura.build()), DrawParam::new());
-        self.texto_centrado(
-            lienzo,
-            "ENTER / ESPACIO / R: reintentar",
-            16.0,
-            ALTO as f32 - 34.0,
-            Color::new(1.0, 0.94, 0.82, 0.82),
-        );
-        Ok(true)
     }
 
     fn dibujar_flashback_especial(
@@ -1608,14 +1570,25 @@ impl EventHandler<GameError> for Juego {
                 if let Some(imagen) = self.eventos.imagen_game_over(self.reloj_ms) {
                     self.dibujar_imagen_evento(&mut escena, imagen, 1.0)?;
                 } else {
-                    let despertar = self.eventos.mostrar_despertar_game_over()
-                        && self.dibujar_despertar_carboncillo(
-                            ctx,
-                            &mut escena,
-                            (self.reloj_ms / 1000.0) as f32,
-                        )?;
-                    if !despertar {
-                        self.velo(ctx, &mut escena, 0.55)?;
+                    let caleidoscopio = if self.eventos.mostrar_caleidoscopio_game_over() {
+                        if let Some(animacion) = &self.animacion_caleidoscopio {
+                            if !animacion.terminada() {
+                                animacion.dibujar(
+                                    ctx,
+                                    &mut escena,
+                                    Vec2::new(ANCHO as f32 / 2.0, ALTO as f32 / 2.0),
+                                )?;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    self.velo(ctx, &mut escena, if caleidoscopio { 0.3 } else { 0.55 })?;
                     self.texto_centrado(&mut escena, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110),
                         );
                     if self.modo_infinito {
@@ -1627,12 +1600,12 @@ impl EventHandler<GameError> for Juego {
                             Color::from_rgb(255, 220, 120),
                         );
                     }
-                    let pulso = 0.7 + 0.3 * ((self.reloj_ms / 1000.0) as f32 * 4.0).sin();
+                    let pulso = 0.7
+                        + 0.3 * (self.eventos.tiempo_game_over(self.reloj_ms) * 4.0).sin();
                     self.texto_centrado(&mut escena, "ENTER / ESPACIO / R: reintentar desde el nivel 1", 22.0, 340.0, con_alfa(Color::WHITE, pulso),
                         );
                     self.texto_centrado(&mut escena, "ESC: menú principal", 18.0, 376.0, Color::new(1.0, 1.0, 1.0, 0.7),
                         );
-                    }
                 }
             }
             EstadoJuego::Victoria => {

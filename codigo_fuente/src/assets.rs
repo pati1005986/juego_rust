@@ -59,7 +59,6 @@ pub struct Recursos {
     fuente: Option<&'static str>,
     pub fondo_menu: Option<GifAnimado>,
     pub fondo_menu_victoria: Option<GifAnimado>,
-    pub retrato_carboncillo: Option<Image>,
     pub imagenes_evento: HashMap<u32, GifAnimado>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
     musica_baile: Option<Source>,
@@ -73,10 +72,6 @@ impl Recursos {
         let fuente = cargar_fuente(ctx);
         let fondo_menu = cargar_gif(ctx, rutas::FONDO_MENU);
         let fondo_menu_victoria = cargar_gif(ctx, rutas::FONDO_MENU_VICTORIA);
-        let retrato_carboncillo = cargar_imagen(
-            ctx,
-            "/sprites/Me-enamore-del-carboncillo-_design-_desocupe-_dibujo.jpg",
-        );
         let imagenes_evento = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18, 20, 21, 22, 23, 24, 25, 26,
         ]
             .into_iter()
@@ -127,7 +122,6 @@ impl Recursos {
             fuente,
             fondo_menu,
             fondo_menu_victoria,
-            retrato_carboncillo,
             imagenes_evento,
             efectos,
             musica_baile,
@@ -202,16 +196,6 @@ fn cargar_fuente(ctx: &mut Context) -> Option<&'static str> {
         }
         Err(error) => {
             eprintln!("[recursos] fuente inválida {}: {error}", rutas::FUENTE_PRINCIPAL);
-            None
-        }
-    }
-}
-
-fn cargar_imagen(ctx: &mut Context, ruta: &str) -> Option<Image> {
-    match Image::from_path(ctx, ruta) {
-        Ok(imagen) => Some(imagen),
-        Err(error) => {
-            eprintln!("[recursos] no se pudo cargar {ruta}: {error}");
             None
         }
     }

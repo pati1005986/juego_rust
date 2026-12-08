@@ -9,6 +9,8 @@
 
 mod assets;
 mod ajustes;
+#[allow(dead_code)]
+mod caleidoscopio;
 mod enemy;
 mod eventos;
 mod fondo;
