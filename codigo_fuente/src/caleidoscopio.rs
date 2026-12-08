@@ -1,22 +1,22 @@
-//! "Los ojos de las manos": animación de caleidoscopio para el game over del
-//! modo infinito.
+//! "Los ojos de las manos": animación de caleidoscopio para después del
+//! nivel 20.
 //!
 //! El personaje (el mismo humanoide pixel-art de `player.rs`) levanta las
 //! manos; en cada palma se abre un ojo. Con esos dos ojos se tapa la cara y
-//! entonces te mira desde donde estaban los suyos. Todo ocurre dentro de un
-//! caleidoscopio de verdad: la escena se recorta en una cuña y se repite
-//! con espejos a su alrededor, así que al personaje se le ve moverse
-//! multiplicado en una flor de cuerpos.
+//! entonces te mira desde donde estaban los suyos. Detrás hay un caleidoscopio
+//! de verdad (el fondo se recorta en una cuña y se repite con espejos) y el
+//! personaje se dibuja una sola vez, en primer plano, encima de él.
 //!
 //! Cómo funciona el caleidoscopio (sin shaders ni texturas):
 //!
-//! 1. Se construye la escena como polígonos planos en coordenadas del lente
-//!    (origen en el centro): fondo de pétalos y figuras flotantes + personaje.
+//! 1. Se construye el fondo como polígonos planos en coordenadas del lente
+//!    (origen en el centro): pétalos, ondas, cuentas y figuras flotantes.
 //! 2. Cada polígono se recorta (Sutherland-Hodgman) contra una cuña de
 //!    `TAU / n` radianes: la "ventana" del caleidoscopio.
 //! 3. Lo que queda dentro de la cuña se copia `n` veces, girando las cuñas
 //!    pares y reflejando las impares, de modo que las costuras encajan.
-//! 4. Todo se vuelca en un único `MeshBuilder` (una sola malla por fotograma,
+//! 4. El personaje se añade encima, sin plegar.
+//! 5. Todo se vuelca en un único `MeshBuilder` (una sola malla por fotograma,
 //!    igual que `Jugador::dibujar`).
 //!
 //! Este archivo es independiente: solo usa `ggez`. No lee teclado, no toca
@@ -46,9 +46,7 @@ pub const DURACION_S: f32 = 9.5;
 /// Radio del lente (la parte circular visible) con la animación abierta.
 const RADIO_LENTE: f32 = 296.0;
 /// Aumento del personaje respecto a su tamaño en el juego.
-const ESCALA: f32 = 2.1;
-/// Distancia del centro del lente a la que "está de pie" el personaje.
-const RADIO_PERSONAJE: f32 = 180.0;
+const ESCALA: f32 = 3.0;
 /// Tamaño de la rejilla pixel-art del personaje (igual que `player.rs`).
 const PX: f32 = 4.0;
 /// Segmentos con los que se aproxima cualquier círculo.
@@ -81,14 +79,10 @@ struct Estado {
     tension: f32,
     /// Copias del caleidoscopio (siempre par para que las costuras casen).
     segmentos: usize,
-    /// Cuánto se bambolea la ventana alrededor del personaje (radianes).
-    desvio: f32,
     /// Giro global del dibujo (radianes).
     giro: f32,
     /// Párpados de las manos cerrados (0..1).
     ojos_cerrados: f32,
-    /// Apertura del ojo grande del centro (0..1).
-    ojo_central: f32,
     /// Fogonazo blanco en los cambios de fase (0..1).
     destello: f32,
 }
@@ -141,8 +135,8 @@ impl AnimacionCaleidoscopio {
             ((v >> 40) as f32) / ((1u64 << 24) as f32)
         };
 
-        let mut flotantes = Vec::with_capacity(72);
-        for i in 0..72 {
+        let mut flotantes = Vec::with_capacity(150);
+        for i in 0..150 {
             let tipo = match i % 6 {
                 0 | 3 => 2, // ojos: el tema de la animación
                 1 => 0,
@@ -150,7 +144,7 @@ impl AnimacionCaleidoscopio {
                 4 => 3,
                 _ => 4,
             };
-            let tam = if tipo == 2 { 12.0 + azar() * 12.0 } else { 8.0 + azar() * 18.0 };
+            let tam = if tipo == 2 { 16.0 + azar() * 16.0 } else { 10.0 + azar() * 26.0 };
             let signo = if azar() < 0.5 { -1.0 } else { 1.0 };
             flotantes.push(Flotante {
                 radio: 40.0 + azar().sqrt() * 270.0,
@@ -240,9 +234,6 @@ fn estado_en(t: f32) -> Estado {
         .map(|&c| (-(t - c) * 8.0).exp())
         .fold(0.0_f32, f32::max);
 
-    // Al principio la ventana vaga libre; al alzar las manos se centra en el
-    // personaje para que se vean los ojos; con el pánico vuelve a bambolearse.
-    let desvio = (0.50 * (1.0 - alzar) + 0.08 * alzar + 0.16 * tension).clamp(0.0, 0.8);
     let giro = 0.12 * t + 0.10 * (t - 5.4).max(0.0).powi(2);
 
     Estado {
@@ -252,10 +243,8 @@ fn estado_en(t: f32) -> Estado {
         cubrir,
         tension,
         segmentos,
-        desvio,
         giro,
         ojos_cerrados: suave(8.0, 8.6, t),
-        ojo_central: suave(3.8, 4.8, t) * (1.0 - suave(8.2, 8.9, t)),
         destello,
     }
 }
@@ -287,18 +276,14 @@ impl AnimacionCaleidoscopio {
             SEGMENTOS_CIRCULO,
         ));
 
-        // 2) Escena -> recorte en cuña -> copias en espejo.
+        // 2) Fondo -> recorte en cuña -> copias en espejo (el personaje NO se pliega).
         let mut escena = Vec::with_capacity(512);
         self.fondo(&e, matiz, &mut escena);
-        self.colocar_personaje(&e, &mut escena);
 
         let n = e.segmentos;
         let zeta = TAU / n as f32;
-        // El bamboleo nunca saca al personaje de la cuña (que se estrecha con más copias).
-        let desvio = e.desvio.min(0.25 * zeta);
-        let centro_ventana = -PI / 2.0
-            + desvio * (0.7 * (1.1 * e.t).sin() + 0.3 * (2.9 * e.t + 1.0).sin());
-        let a = centro_ventana - zeta / 2.0;
+        // La ventana del caleidoscopio vaga por la escena: así el fondo nunca se repite.
+        let a = 0.9 * (0.7 * e.t).sin() + 0.4 * (1.9 * e.t + 1.0).sin() - zeta / 2.0;
         plegar(&escena, n, a, e.giro, &mut salida);
 
         // 3) Viñeta de profundidad en el borde interior del lente.
@@ -312,10 +297,17 @@ impl AnimacionCaleidoscopio {
             ));
         }
 
-        // 4) Ojo grande del centro (donde se juntan todos los pies).
-        if e.ojo_central > 0.01 {
-            self.ojo_central(&e, matiz, &mut salida);
-        }
+        // 4) El personaje, una sola vez y en primer plano, sobre un halo oscuro
+        //    que lo separa del fondo.
+        let latido = 0.5 + 0.5 * (e.t * 2.0).sin();
+        salida.push(circulo(
+            Vec2::ZERO,
+            178.0 + 6.0 * latido + 10.0 * e.tension,
+            hsv(matiz + 0.5, 0.6, 0.95, 0.10 + 0.10 * e.tension),
+            SEGMENTOS_CIRCULO,
+        ));
+        salida.push(circulo(Vec2::ZERO, 156.0, Color::new(0.01, 0.0, 0.03, 0.58), SEGMENTOS_CIRCULO));
+        self.colocar_personaje(&e, &mut salida);
 
         // 5) Máscara negra fuera del lente + marco de bloques que giran.
         salida.extend(anillo(radio_lente, 900.0, Color::BLACK, SEGMENTOS_CIRCULO));
@@ -378,7 +370,7 @@ impl AnimacionCaleidoscopio {
                     dir * largo,
                     dir * (largo * 0.38) - nor * ancho,
                 ],
-                color: hsv(matiz + acento + 0.03 * (t * 0.4 + fi).sin(), 0.80, 0.80 + 0.2 * e.tension, 0.30),
+                color: hsv(matiz + acento + 0.03 * (t * 0.4 + fi).sin(), 0.80, 0.80 + 0.2 * e.tension, 0.42),
             });
             // Nervio claro en el centro del pétalo.
             salida.push(Forma {
@@ -445,8 +437,8 @@ impl AnimacionCaleidoscopio {
         }
     }
 
-    /// Convierte el personaje (coordenadas locales de `player.rs`) a escena.
-    fn colocar_personaje(&self, e: &Estado, escena: &mut Vec<Forma>) {
+    /// Escala y centra el personaje (coordenadas locales de `player.rs`).
+    fn colocar_personaje(&self, e: &Estado, salida: &mut Vec<Forma>) {
         // Temblor: ruido a 30 Hz, más fuerte con la tensión.
         let cuadro = (e.t * 30.0) as i32;
         let sacudida = Vec2::new(
@@ -454,60 +446,13 @@ impl AnimacionCaleidoscopio {
             ruido(cuadro + 977, self.semilla) * 1.2 * e.tension,
         );
         let local = self.construir_personaje(e);
-        let origen = Vec2::new(0.0, -RADIO_PERSONAJE);
+        // Centra el cuerpo (de y = -53 a 35 en coordenadas locales) en el lente.
+        let origen = Vec2::new(0.0, 9.0 * ESCALA);
         for mut f in local {
             for p in &mut f.puntos {
                 *p = origen + (*p + sacudida) * ESCALA;
             }
-            escena.push(f);
-        }
-    }
-
-    /// Ojo enorme del centro, con iris que sigue una órbita lenta.
-    fn ojo_central(&self, e: &Estado, matiz: f32, salida: &mut Vec<Forma>) {
-        let abierto = e.ojo_central;
-        let parpadeo = 1.0 - 0.95 * onda_parpadeo(e.t, 0.0, 3.1, 0.30).max(e.ojos_cerrados);
-        let ancho = 84.0 * ease_salida(abierto);
-        let alto = 34.0 * ease_salida(abierto) * parpadeo;
-        if alto < 0.8 {
-            return;
-        }
-        let n = 28;
-        let mut almendra: Vec<Vec2> = Vec::with_capacity(n * 2);
-        for i in 0..=n {
-            let x = -ancho + 2.0 * ancho * i as f32 / n as f32;
-            let u = x / ancho;
-            almendra.push(Vec2::new(x, -alto * (1.0 - u * u)));
-        }
-        for i in (1..n).rev() {
-            let x = -ancho + 2.0 * ancho * i as f32 / n as f32;
-            let u = x / ancho;
-            almendra.push(Vec2::new(x, alto * (1.0 - u * u)));
-        }
-        // Reborde oscuro + blanco del ojo.
-        let borde: Vec<Vec2> = almendra.iter().map(|p| *p * 1.12 + Vec2::new(0.0, 0.0)).collect();
-        salida.push(Forma { puntos: borde, color: Color::new(0.03, 0.0, 0.05, 1.0) });
-        salida.push(Forma { puntos: almendra.clone(), color: Color::new(0.96, 0.95, 0.90, 1.0) });
-
-        // Iris y pupila, recortados por la almendra.
-        let mira = Vec2::new((e.t * 0.9).sin() * ancho * 0.30, (e.t * 1.3).cos() * alto * 0.15);
-        let r_iris = (alto * 0.95).min(ancho * 0.36);
-        let dilatacion = 0.40 + 0.20 * e.tension;
-        for (radio, color) in [
-            (r_iris, hsv(matiz + 0.12, 0.85, 0.85, 1.0)),
-            (r_iris * 0.78, hsv(matiz + 0.08, 0.9, 0.55, 1.0)),
-            (r_iris * dilatacion, Color::new(0.02, 0.0, 0.04, 1.0)),
-        ] {
-            let disco = circulo(mira, radio, color, 20);
-            let recorte = recortar_convexo(&disco.puntos, &almendra);
-            if recorte.len() >= 3 {
-                salida.push(Forma { puntos: recorte, color });
-            }
-        }
-        let brillo = circulo(mira + Vec2::new(-r_iris * 0.32, -r_iris * 0.32), r_iris * 0.16, Color::WHITE, 10);
-        let recorte = recortar_convexo(&brillo.puntos, &almendra);
-        if recorte.len() >= 3 {
-            salida.push(Forma { puntos: recorte, color: Color::WHITE });
+            salida.push(f);
         }
     }
 }
@@ -852,22 +797,6 @@ fn recortar(poligono: &[Vec2], dentro: impl Fn(Vec2) -> f32) -> Vec<Vec2> {
         }
     }
     salida
-}
-
-/// Recorta `sujeto` contra otro polígono convexo.
-fn recortar_convexo(sujeto: &[Vec2], recorte: &[Vec2]) -> Vec<Vec2> {
-    let signo = if area(recorte) >= 0.0 { 1.0 } else { -1.0 };
-    let mut actual = sujeto.to_vec();
-    for i in 0..recorte.len() {
-        let a = recorte[i];
-        let b = recorte[(i + 1) % recorte.len()];
-        let borde = b - a;
-        actual = recortar(&actual, |p| signo * cruz(borde, p - a));
-        if actual.len() < 3 {
-            return Vec::new();
-        }
-    }
-    actual
 }
 
 // ---------------------------------------------------------------------------

@@ -808,6 +808,7 @@ impl Juego {
         self.intensidad_shake = 9.0;
         self.combo.reiniciar();
         self.estado = EstadoJuego::GameOver;
+        self.sonidos_pendientes.push(Sonido::GameOver);
         self.eventos.iniciar_game_over(self.nivel, self.reloj_ms, self.modo_infinito);
         self.animacion_caleidoscopio = if self.modo_infinito {
             Some(AnimacionCaleidoscopio::nueva(
