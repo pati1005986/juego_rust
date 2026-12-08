@@ -867,6 +867,13 @@ struct CaraLluvia {
     grados: f32,
 }
 
+fn area_visible(centro: Vec2, extension: f32) -> bool {
+    centro.x + extension >= 0.0
+        && centro.x - extension <= ancho()
+        && centro.y + extension >= 0.0
+        && centro.y - extension <= alto()
+}
+
 fn estilo_de(p: f32) -> usize {
     if p < 0.34 {
         0
@@ -907,9 +914,9 @@ fn dibujar_lluvia(
     let alto = alto();
     let estilo = estilo_de(p);
     let distorsion = (p * 9.0).round() / 9.0;
-    let paleta: Vec<Color> = (0..12)
-        .map(|k| hsv(hue_base + k as f32 / 12.0 + tiempo * 0.05, 0.8, 1.0, gris))
-        .collect();
+    let paleta: [Color; 12] = std::array::from_fn(|k| {
+        hsv(hue_base + k as f32 / 12.0 + tiempo * 0.05, 0.8, 1.0, gris)
+    });
 
     // Tope de caras según la calidad gráfica (bandas).
     let max_caras = if bandas <= 16 {
@@ -999,6 +1006,9 @@ fn dibujar_lluvia(
     // Caras: las lejanas primero (de menor a mayor tamaño).
     for tam in 0..3 {
         for c in caras.iter().filter(|c| c.tam == tam) {
+            if !area_visible(c.centro, c.r * 2.0) {
+                continue;
+            }
             dibujar_cara(malla, c, estilo, distorsion, gris)?;
         }
     }
@@ -1030,6 +1040,9 @@ fn dibujar_eco(
                     * a255(110.0 + 100.0 * frac)
                     * (-atras / tau_eco).exp();
                 let centro = Vec2::new(c.centro.x, c.centro.y - c.vy * atras);
+                if !area_visible(centro, c.r * 1.2) {
+                    continue;
+                }
                 let pts = contorno_organico(
                     centro,
                     c.r,
@@ -1113,8 +1126,7 @@ fn dibujar_cara(
     }
 
     // Cara con contorno orgánico y borde de tinta.
-    let pts: Vec<Vec2> = (0..36)
-        .map(|i| {
+    let pts: [Vec2; 36] = std::array::from_fn(|i| {
             let p = punto_organico(
                 Vec2::ZERO,
                 r,
@@ -1125,8 +1137,7 @@ fn dibujar_cara(
                 0.05 + 0.03 * e + 0.18 * distorsion,
             );
             local(p.x, p.y)
-        })
-        .collect();
+        });
     malla.polygon(DrawMode::fill(), &pts, con_alfa(piel, al(255.0)))?;
     malla.polygon(DrawMode::stroke(g), &pts, con_alfa(ink, al(255.0)))?;
 
@@ -1222,15 +1233,13 @@ fn dibujar_cara(
     malla.line(&[u(0.10, -0.60), u(0.68, -0.54)], grosor_ceja, con_alfa(ink, al(255.0)))?;
 
     // Boquita torcida de duda.
-    let boca: Vec<Vec2> = (0..9)
-        .map(|k| {
+    let boca: [Vec2; 9] = std::array::from_fn(|k| {
             let t = k as f32 / 8.0;
             u(
                 -0.05 + 0.45 * t,
                 0.40 + (0.05 + 0.14 * distorsion) * (t * TAU * 1.5 + fase).sin(),
             )
-        })
-        .collect();
+        });
     malla.line(&boca, g, con_alfa(ink, al(255.0)))?;
 
     // Mano en la barbilla.

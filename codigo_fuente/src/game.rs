@@ -854,7 +854,7 @@ impl Juego {
         self.sonidos_pendientes.push(Sonido::Transicion);
         self.transicion_nivel = Some(TransicionNivel {
             tiempo: 0.0,
-            duracion: DURACION_CARTEL_NIVEL as f32 * DT,
+            duracion: crate::transicion::duracion(self.modo_infinito),
             escena_anterior,
         });
         self.estado = EstadoJuego::Transicion;
