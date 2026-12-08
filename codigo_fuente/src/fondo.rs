@@ -912,9 +912,9 @@ fn dibujar_lluvia(
         .collect();
 
     // Tope de caras según la calidad gráfica (bandas).
-    let max_caras = if bandas <= 8 {
+    let max_caras = if bandas <= 16 {
         24
-    } else if bandas <= 16 {
+    } else if bandas <= 32 {
         44
     } else {
         CARAS_MAX as usize
@@ -1065,9 +1065,6 @@ fn dibujar_cara(
     let alfa_g = a255(ALFA_CARA[c.tam]);
     // Alpha de cada elemento = su alpha propio x alpha de profundidad.
     let al = |v: f32| a255(v) * alfa_g;
-    // Las caras más pequeñas omiten detalles que a ese tamaño no se ven.
-    let detalle = c.tam > 0;
-
     let (sin_r, cos_r) = c.grados.to_radians().sin_cos();
     let local = |x: f32, y: f32| {
         c.centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r)
@@ -1134,16 +1131,14 @@ fn dibujar_cara(
     malla.polygon(DrawMode::stroke(g), &pts, con_alfa(ink, al(255.0)))?;
 
     // Mejillas de color complementario.
-    if detalle {
-        for dx in [-0.62, 0.66] {
-            malla.circle(
-                DrawMode::fill(),
-                u(dx, 0.28),
-                (r * 0.2).floor().max(2.0),
-                TOL,
-                con_alfa(pop, al(110.0)),
-            )?;
-        }
+    for dx in [-0.62, 0.66] {
+        malla.circle(
+            DrawMode::fill(),
+            u(dx, 0.28),
+            (r * 0.2).floor().max(2.0),
+            TOL,
+            con_alfa(pop, al(110.0)),
+        )?;
     }
 
     // Ojos asimétricos mirando hacia arriba.
@@ -1255,23 +1250,21 @@ fn dibujar_cara(
         TOL,
         con_alfa(ink, al(255.0)),
     )?;
-    if detalle {
-        for dx in [-0.12, 0.0, 0.12] {
-            let (mx, my) = (0.26 * r + dx * r, 0.95 * r);
-            malla.line(
-                &[local(mx, my - r * 0.30), local(mx, my - r * 0.08)],
-                2.0,
-                con_alfa(ink, al(255.0)),
-            )?;
-        }
+    for dx in [-0.12, 0.0, 0.12] {
+        let (mx, my) = (0.26 * r + dx * r, 0.95 * r);
+        malla.line(
+            &[local(mx, my - r * 0.30), local(mx, my - r * 0.08)],
+            2.0,
+            con_alfa(ink, al(255.0)),
+        )?;
+    }
 
-        // Burbujas de pensamiento.
-        for (dx, dy, rel) in [(0.95, -1.05, 0.09), (1.15, -1.32, 0.13)] {
-            let burbuja = u(dx, dy);
-            let br = (rel * r).floor().max(2.0);
-            malla.circle(DrawMode::fill(), burbuja, br, TOL, con_alfa(blanco, al(235.0)))?;
-            malla.circle(DrawMode::stroke(2.0), burbuja, br, TOL, con_alfa(ink, al(255.0)))?;
-        }
+    // Burbujas de pensamiento.
+    for (dx, dy, rel) in [(0.95, -1.05, 0.09), (1.15, -1.32, 0.13)] {
+        let burbuja = u(dx, dy);
+        let br = (rel * r).floor().max(2.0);
+        malla.circle(DrawMode::fill(), burbuja, br, TOL, con_alfa(blanco, al(235.0)))?;
+        malla.circle(DrawMode::stroke(2.0), burbuja, br, TOL, con_alfa(ink, al(255.0)))?;
     }
     Ok(())
 }

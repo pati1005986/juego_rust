@@ -30,6 +30,7 @@ pub enum Sonido {
     Dash,
     Grunido,
     Rugido,
+    Transicion,
 }
 
 /// Estado de los controles durante un paso de física.

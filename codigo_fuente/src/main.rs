@@ -15,6 +15,7 @@ mod fondo;
 mod game;
 mod physics;
 mod player;
+#[allow(dead_code)]
 mod transicion;
 
 use ggez::conf::{WindowMode, WindowSetup};

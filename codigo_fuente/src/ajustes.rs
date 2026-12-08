@@ -101,7 +101,7 @@ impl Ajustes {
     }
 
     pub fn bandas_fondo(&self) -> usize {
-        [8, 16, 24][self.calidad_grafica]
+        [16, 32, 48][self.calidad_grafica]
     }
 
     pub fn particulas_fondo(&self) -> usize {
@@ -343,8 +343,13 @@ mod pruebas {
     fn calidad_grafica_cambia_el_detalle_del_fondo() {
         let mut ajustes = Ajustes::default();
         ajustes.mover_seleccion(3);
+        assert_eq!(ajustes.bandas_fondo(), 32);
+        assert!(ajustes.ajustar(-1));
+        assert_eq!(ajustes.bandas_fondo(), 16);
         assert!(ajustes.ajustar(1));
-        assert_eq!(ajustes.bandas_fondo(), 24);
+        assert_eq!(ajustes.bandas_fondo(), 32);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.bandas_fondo(), 48);
         assert_eq!(ajustes.particulas_fondo(), 24);
     }
 }

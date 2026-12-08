@@ -851,6 +851,7 @@ impl Juego {
         self.jugador.plataforma_actual = Some(0);
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
         self.intensidad_shake = self.intensidad_shake.max(4.0);
+        self.sonidos_pendientes.push(Sonido::Transicion);
         self.transicion_nivel = Some(TransicionNivel {
             tiempo: 0.0,
             duracion: DURACION_CARTEL_NIVEL as f32 * DT,

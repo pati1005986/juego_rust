@@ -1440,17 +1440,6 @@ impl Transicion {
         Ok(())
     }
 
-    // ------------------------------------------------------------------
-    // Sonido ("boing" de sorpresa, sin archivos)
-    // ------------------------------------------------------------------
-
-    /// WAV mono de 16 bits con el "boing", listo para `SoundData::from_bytes`.
-    /// Es lento: constrúyelo una vez (por ejemplo en la pantalla de carga)
-    /// y cachea el resultado por `(tristeza, euforia)`.
-    pub fn sonido_wav(&self, frecuencia_muestreo: u32) -> Vec<u8> {
-        let muestras = sintetizar_sonido(frecuencia_muestreo, self.apatia, self.euforia);
-        muestras_a_wav(&muestras, frecuencia_muestreo)
-    }
 }
 
 pub fn duracion(infinito: bool) -> f32 {
