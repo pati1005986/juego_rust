@@ -79,6 +79,11 @@ impl EventosVisuales {
         Some((nivel, texto, inicio))
     }
 
+    pub fn animacion_en_curso(&self, ahora_ms: f64) -> bool {
+        self.flashback_actual(ahora_ms).is_some()
+            || self.flashback_especial_actual(ahora_ms).is_some()
+    }
+
     pub fn mostrar_despertar_game_over(&self) -> bool {
         self.nivel_game_over >= 20 && (self.nivel_game_over < 30 || self.modo_infinito_game_over)
     }
@@ -132,6 +137,18 @@ mod tests {
 
         assert_eq!(eventos.flashback_especial_actual(3999.0), Some((10, "Es raro, no?", 1000.0)));
         assert_eq!(eventos.flashback_especial_actual(4000.0), None);
+        assert!(eventos.animacion_en_curso(3999.0));
+        assert!(!eventos.animacion_en_curso(4000.0));
+    }
+
+    #[test]
+    fn flashback_recurrente_marca_su_intervalo_de_animacion() {
+        let mut eventos = EventosVisuales::default();
+        eventos.actualizar(5000.0, true);
+
+        assert!(eventos.animacion_en_curso(5000.0));
+        assert!(eventos.animacion_en_curso(6399.0));
+        assert!(!eventos.animacion_en_curso(6400.0));
     }
 
     #[test]

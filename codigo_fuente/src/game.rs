@@ -54,6 +54,7 @@ const Y_MAXIMA: i32 = ALTO - 50;
 const DURACION_COMBO_MS: f64 = 2000.0;
 const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
 const DURACION_CARTEL_NIVEL: i32 = 110;
+const GRACIA_ENEMIGOS_S: f32 = 1.5;
 
 // ---------------------------------------------------------------------------
 // Curva de dificultad
@@ -444,6 +445,7 @@ pub struct Juego {
     reloj_ms: f64,
     intensidad_shake: f32,
     alerta_enemigos: f32,
+    gracia_enemigos: f32,
     cartel_nivel: i32,
     transicion_nivel: Option<TransicionNivel>,
     eventos: EventosVisuales,
@@ -523,6 +525,7 @@ impl Juego {
             reloj_ms: 0.0,
             intensidad_shake: 0.0,
             alerta_enemigos: 0.0,
+            gracia_enemigos: 0.0,
             cartel_nivel: 0,
             transicion_nivel: None,
             eventos: EventosVisuales::default(),
@@ -567,6 +570,7 @@ impl Juego {
         ajustar_dificultad_jugador(&mut self.jugador, self.nivel, modo_infinito);
         self.intensidad_shake = 0.0;
         self.alerta_enemigos = 0.0;
+        self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
         self.estado = EstadoJuego::Jugando;
         self.eventos.entrar_nivel(self.nivel, self.reloj_ms);
@@ -606,6 +610,11 @@ impl Juego {
         if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
             self.cartel_nivel -= 1;
         }
+        if self.estado == EstadoJuego::Jugando {
+            self.gracia_enemigos = (self.gracia_enemigos - DT).max(0.0);
+        }
+        self.eventos
+            .actualizar(self.reloj_ms, self.estado == EstadoJuego::Jugando);
 
         match self.estado {
             EstadoJuego::Jugando => {
@@ -647,7 +656,6 @@ impl Juego {
                 }
             }
         }
-        self.eventos.actualizar(self.reloj_ms, self.estado == EstadoJuego::Jugando);
         self.combo.actualizar(self.reloj_ms);
         self.recoger_sonidos();
     }
@@ -672,8 +680,15 @@ impl Juego {
 
     fn actualizar_jugando(&mut self) {
         let ahora = self.reloj_ms;
+        let protegido = self.gracia_enemigos > 0.0 || self.eventos.animacion_en_curso(ahora);
         let en_aire_antes = !self.jugador.en_suelo;
         let dash_activo = self.jugador.dash_restante > 0;
+
+        if protegido && !self.modo_infinito {
+            for entidad in &mut self.entidades {
+                entidad.soltar_jugador(&mut self.jugador);
+            }
+        }
 
         self.jugador.mover(&self.plataformas, self.entrada, &mut self.rng);
         if let Some((indice, intensidad)) = self.jugador.aterrizaje_reciente.take() {
@@ -711,7 +726,9 @@ impl Juego {
                 if !entidad.activa() || !entidad.rect().colisiona(&self.jugador.rect) {
                     continue;
                 }
-                if entidad.agarrar_jugador(&mut self.jugador, self.modo_infinito) == Some(true) {
+                if !protegido
+                    && entidad.agarrar_jugador(&mut self.jugador, self.modo_infinito) == Some(true)
+                {
                     continue;
                 }
                 if self.modo_infinito {
@@ -720,7 +737,7 @@ impl Juego {
                         self.combo.registrar(ahora);
                         self.intensidad_shake = self.intensidad_shake.max(5.0);
                     }
-                } else if !dash_activo {
+                } else if !dash_activo && !protegido {
                     self.iniciar_game_over();
                     break;
                 }
@@ -851,6 +868,7 @@ impl Juego {
         self.jugador.plataforma_actual = Some(0);
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
         self.intensidad_shake = self.intensidad_shake.max(4.0);
+        self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.sonidos_pendientes.push(Sonido::Transicion);
         self.transicion_nivel = Some(TransicionNivel {
             tiempo: 0.0,
