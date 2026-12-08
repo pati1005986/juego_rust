@@ -1117,6 +1117,8 @@ impl Juego {
                 transicion.duracion,
                 crate::physics::mezclar(escena.color_jugador, self.jugador.color, avance),
                 posicion,
+                self.nivel,
+                self.modo_infinito,
             )?;
             let mut jugador_transicion = self.jugador.clone();
             jugador_transicion

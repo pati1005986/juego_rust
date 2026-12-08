@@ -1489,16 +1489,20 @@ pub fn dibujar_cara(
     duracion: f32,
     color: Color,
     jugador: Vec2,
+    nivel: u32,
+    modo_infinito: bool,
 ) -> GameResult {
+    let semilla = nivel.wrapping_mul(0x9E37_79B9)
+        ^ (if modo_infinito { 0xA511_E9B3 } else { 0 });
     let mut transicion = Transicion::new(ParamsTransicion {
         color_origen: color,
         color_destino: color,
         posicion_origen: jugador,
         posicion_spawn: jugador,
-        nivel: 1,
+        nivel,
         suelo_spawn: None,
-        modo_infinito: false,
-        semilla: tiempo.to_bits(),
+        modo_infinito,
+        semilla,
     });
     transicion.ms = l01(tiempo / duracion.max(f32::EPSILON)) * transicion.duracion_total();
     transicion.pos_jugador = jugador;
@@ -1600,6 +1604,40 @@ mod pruebas {
         );
         assert!(inicio.x > PANTALLA_ANCHO);
         assert_eq!(final_pos, Vec2::new(80.0, 420.0));
+    }
+
+    #[test]
+    fn expresion_de_transicion_progresa_con_el_nivel() {
+        let crear = |nivel, modo_infinito| {
+            Transicion::new(ParamsTransicion {
+                color_origen: BLANCO,
+                color_destino: BLANCO,
+                posicion_origen: Vec2::ZERO,
+                posicion_spawn: Vec2::ZERO,
+                nivel,
+                suelo_spawn: None,
+                modo_infinito,
+                semilla: nivel,
+            })
+        };
+
+        let inicio = crear(1, false);
+        assert_eq!(inicio.tristeza, 0.0);
+        assert_eq!(inicio.cansancio, 0.0);
+        assert_eq!(inicio.euforia, 0.0);
+
+        let triste = crear(14, false);
+        assert!((triste.tristeza - 0.5).abs() < 1e-6);
+        assert_eq!(triste.cansancio, 0.0);
+
+        let agotado = crear(NIVEL_CANSANCIO, false);
+        assert_eq!(agotado.tristeza, 0.0);
+        assert_eq!(agotado.cansancio, 1.0);
+
+        let euforico = crear(NIVEL_EUFORIA_MAXIMA, true);
+        assert_eq!(euforico.tristeza, 0.0);
+        assert_eq!(euforico.cansancio, 0.0);
+        assert_eq!(euforico.euforia, 1.0);
     }
 
     #[test]

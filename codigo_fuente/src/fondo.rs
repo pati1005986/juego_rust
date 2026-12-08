@@ -865,6 +865,10 @@ struct CaraLluvia {
     alto_sprite: f32,
     vy: f32,
     grados: f32,
+    /// Índice de la cara: semilla de su personalidad (ritmo y muecas propios).
+    indiv: u32,
+    /// Fase individual (0..TAU), distinta incluso entre caras del mismo sprite.
+    fase: f32,
 }
 
 fn area_visible(centro: Vec2, extension: f32) -> bool {
@@ -961,6 +965,8 @@ fn dibujar_lluvia(
                 alto_sprite,
                 vy,
                 grados: ANGULOS_CARA[cuadro],
+                indiv: i as u32,
+                fase,
             }
         })
         .collect();
@@ -1009,7 +1015,7 @@ fn dibujar_lluvia(
             if !area_visible(c.centro, c.r * 2.0) {
                 continue;
             }
-            dibujar_cara(malla, c, estilo, distorsion, gris)?;
+            dibujar_cara(malla, c, tiempo, estilo, distorsion, gris)?;
         }
     }
     Ok(())
@@ -1059,14 +1065,188 @@ fn dibujar_eco(
     Ok(())
 }
 
-/// Cara pensativa (ceja alzada, mirada arriba, mano en la barbilla y burbujas
-/// de pensamiento). Réplica de `_crear_cara`:
+// ---------------------------------------------------------------------------
+// Expresiones y muecas
+// ---------------------------------------------------------------------------
+
+/// Fuerza de una mueca en el nivel más bajo; sube hasta 1.0 con el nivel.
+const MUECA_MIN: f32 = 0.6;
+
+/// Todo lo que cambia en una cara al gesticular. Las longitudes están en
+/// unidades de radio de la cara; cada campo se interpola linealmente entre la
+/// expresión neutra y la mueca elegida.
+#[derive(Clone, Copy)]
+struct Expresion {
+    /// Apertura de la mandíbula (0 cerrada, 1 muy abierta).
+    abierta: f32,
+    /// Semiancho de la boca.
+    ancho: f32,
+    /// -1 comisuras hacia abajo ... +1 sonrisa.
+    sonrisa: f32,
+    /// Asimetría: desplaza la boca e inclina las comisuras.
+    lado: f32,
+    dientes: f32,
+    lengua: f32,
+    /// Altura de cada ceja (negativo = más arriba).
+    ceja_h: [f32; 2],
+    /// Inclinación de cada ceja (positivo = extremo interior bajo, enojo).
+    ceja_k: [f32; 2],
+    /// Apertura de cada ojo (0 cerrado, 1 normal, >1 desorbitado).
+    apertura: [f32; 2],
+    /// Ojos de risa (párpado inferior subido, forma de "^").
+    feliz: f32,
+    /// Pupilas hacia la nariz.
+    bizco: f32,
+    mirada: [f32; 2],
+    /// Arruga de la nariz.
+    nariz: f32,
+    /// Mejillas infladas / subidas.
+    mejillas: f32,
+    /// Vibración de la cara (rabia, risa).
+    temblor: f32,
+}
+
+impl Expresion {
+    /// La cara pensativa original: ceja alzada, mirada arriba, boca torcida.
+    const NEUTRA: Expresion = Expresion {
+        abierta: 0.0,
+        ancho: 0.22,
+        sonrisa: -0.05,
+        lado: 0.0,
+        dientes: 0.0,
+        lengua: 0.0,
+        ceja_h: [-0.58, -0.57],
+        ceja_k: [-0.667, -0.25],
+        apertura: [1.0, 1.0],
+        feliz: 0.0,
+        bizco: 0.0,
+        mirada: [0.45, -0.55],
+        nariz: 0.0,
+        mejillas: 0.0,
+        temblor: 0.0,
+    };
+
+    fn mezcla(a: &Self, b: &Self, t: f32) -> Self {
+        let l = |x: f32, y: f32| x + (y - x) * t;
+        let l2 = |x: [f32; 2], y: [f32; 2]| [l(x[0], y[0]), l(x[1], y[1])];
+        Self {
+            abierta: l(a.abierta, b.abierta),
+            ancho: l(a.ancho, b.ancho),
+            sonrisa: l(a.sonrisa, b.sonrisa),
+            lado: l(a.lado, b.lado),
+            dientes: l(a.dientes, b.dientes),
+            lengua: l(a.lengua, b.lengua),
+            ceja_h: l2(a.ceja_h, b.ceja_h),
+            ceja_k: l2(a.ceja_k, b.ceja_k),
+            apertura: l2(a.apertura, b.apertura),
+            feliz: l(a.feliz, b.feliz),
+            bizco: l(a.bizco, b.bizco),
+            mirada: l2(a.mirada, b.mirada),
+            nariz: l(a.nariz, b.nariz),
+            mejillas: l(a.mejillas, b.mejillas),
+            temblor: l(a.temblor, b.temblor),
+        }
+    }
+}
+
+/// Catálogo de muecas. Añade o cambia entradas libremente: cada cara elige una
+/// al azar en cada ciclo.
+const MUECAS: [Expresion; 6] = [
+    // 0. Sorpresa: boca en "O", cejas arriba, ojos desorbitados.
+    Expresion {
+        abierta: 0.9, ancho: 0.16, sonrisa: 0.0, lado: 0.0, dientes: 0.0, lengua: 0.0,
+        ceja_h: [-0.80, -0.82], ceja_k: [0.0, 0.0], apertura: [1.4, 1.4], feliz: 0.0,
+        bizco: 0.0, mirada: [0.0, 0.0], nariz: 0.0, mejillas: 0.0, temblor: 0.0,
+    },
+    // 1. Lengua fuera y guiño.
+    Expresion {
+        abierta: 0.35, ancho: 0.30, sonrisa: 0.9, lado: 0.5, dientes: 0.0, lengua: 1.0,
+        ceja_h: [-0.66, -0.50], ceja_k: [-0.3, 0.4], apertura: [1.0, 0.1], feliz: 0.0,
+        bizco: 0.0, mirada: [0.0, 0.0], nariz: 0.0, mejillas: 0.6, temblor: 0.0,
+    },
+    // 2. Gruñido: dientes apretados, ceño fruncido, nariz arrugada, temblor.
+    Expresion {
+        abierta: 0.25, ancho: 0.30, sonrisa: -0.9, lado: 0.0, dientes: 1.0, lengua: 0.0,
+        ceja_h: [-0.45, -0.45], ceja_k: [1.2, 1.2], apertura: [0.7, 0.7], feliz: 0.0,
+        bizco: 0.0, mirada: [0.0, 0.1], nariz: 0.8, mejillas: 0.0, temblor: 1.0,
+    },
+    // 3. Bizco con boca de lado y lengua floja.
+    Expresion {
+        abierta: 0.45, ancho: 0.20, sonrisa: 0.2, lado: -0.6, dientes: 0.3, lengua: 0.4,
+        ceja_h: [-0.70, -0.70], ceja_k: [-0.8, -0.8], apertura: [1.1, 1.1], feliz: 0.0,
+        bizco: 1.0, mirada: [0.0, 0.0], nariz: 0.0, mejillas: 0.2, temblor: 0.0,
+    },
+    // 4. Asco: nariz arrugada, boca torcida, un ojo entrecerrado.
+    Expresion {
+        abierta: 0.15, ancho: 0.28, sonrisa: -0.7, lado: 0.6, dientes: 0.6, lengua: 0.0,
+        ceja_h: [-0.50, -0.40], ceja_k: [0.9, 0.3], apertura: [0.45, 0.65], feliz: 0.0,
+        bizco: 0.0, mirada: [-0.3, -0.2], nariz: 1.0, mejillas: 0.0, temblor: 0.0,
+    },
+    // 5. Carcajada: ojos de risa, bocaza, mejillas infladas, sacudida.
+    Expresion {
+        abierta: 1.0, ancho: 0.38, sonrisa: 1.0, lado: 0.0, dientes: 1.0, lengua: 0.5,
+        ceja_h: [-0.75, -0.75], ceja_k: [-0.4, -0.4], apertura: [0.7, 0.7], feliz: 1.0,
+        bizco: 0.0, mirada: [0.0, 0.0], nariz: 0.0, mejillas: 1.0, temblor: 0.6,
+    },
+];
+
+fn suave(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Expresión de una cara en un instante. Sin estado: cada `individuo` tiene su
+/// propio periodo y desfase, y en cada ciclo elige una mueca a partir de un
+/// hash, de modo que ninguna cara gesticula a la vez que otra.
+fn expresion_cara(tiempo: f32, individuo: u32, fase: f32, intensidad: f32) -> Expresion {
+    let h = |m: u32, a: u32| ruido(individuo.wrapping_mul(m).wrapping_add(a));
+
+    // Ciclo de muecas: cada 2.4 - 4.2 s toca una nueva.
+    let periodo = 2.4 + 1.8 * h(7, 1);
+    let t_ciclo = tiempo / periodo + h(11, 2) * 10.0;
+    let ciclo = t_ciclo.floor();
+    let frac = t_ciclo - ciclo;
+    let semilla = individuo
+        .wrapping_mul(131)
+        .wrapping_add((ciclo as u32).wrapping_mul(17))
+        .wrapping_add(5);
+    let cual = ((ruido(semilla) * MUECAS.len() as f32) as usize).min(MUECAS.len() - 1);
+
+    // Entra rápido (0 -> 18 %), se mantiene y se relaja (62 % -> 82 %).
+    let envolvente = suave(frac / 0.18).min(1.0 - suave((frac - 0.62) / 0.20));
+    let fuerza = envolvente * (MUECA_MIN + (1.0 - MUECA_MIN) * intensidad);
+    let mut e = Expresion::mezcla(&Expresion::NEUTRA, &MUECAS[cual], fuerza);
+
+    // Parpadeo independiente de la mueca.
+    let periodo_parp = 2.6 + 1.8 * h(3, 9);
+    let ph = (tiempo / periodo_parp + h(5, 4)).rem_euclid(1.0);
+    let cierre = if ph < 0.07 { (ph / 0.07 * PI).sin() } else { 0.0 };
+    e.apertura = [e.apertura[0] * (1.0 - cierre), e.apertura[1] * (1.0 - cierre)];
+
+    // Mirada errante cuando no está gesticulando.
+    let libre = 1.0 - envolvente;
+    e.mirada[0] += (tiempo * 0.9 + fase).sin() * 0.30 * libre;
+    e.mirada[1] += (tiempo * 0.7 + fase * 1.3).cos() * 0.25 * libre;
+    e
+}
+
+// ---------------------------------------------------------------------------
+// Lluvia de caras
+// ---------------------------------------------------------------------------
+
+/// Cara pensativa que ahora gesticula y tiene más detalle. Réplica de
+/// `_crear_cara` ampliada con:
+///   - muecas animadas (`expresion_cara`),
+///   - boca de verdad (labios, interior, dientes, lengua),
+///   - ojos con iris, párpado/guiño, pestañas y mirada,
+///   - nariz, arrugas de frente, sombreado y brillo.
 /// estilo 0: cartoon sencillo.
 /// estilo 1: pupilas hipnóticas, lágrimas de pintura y aura.
 /// estilo 2: además se derrite por abajo y le sale un tercer ojo.
 fn dibujar_cara(
     malla: &mut MeshBuilder,
     c: &CaraLluvia,
+    tiempo: f32,
     estilo: usize,
     distorsion: f32,
     gris: f32,
@@ -1078,31 +1258,52 @@ fn dibujar_cara(
     let alfa_g = a255(ALFA_CARA[c.tam]);
     // Alpha de cada elemento = su alpha propio x alpha de profundidad.
     let al = |v: f32| a255(v) * alfa_g;
+
+    let ex = expresion_cara(tiempo, c.indiv, c.fase, distorsion);
+    // Los detalles finos solo se dibujan en las caras grandes.
+    let detalle = r >= 30.0;
+
+    // La rabia y la risa hacen vibrar toda la cara.
+    let sacudida = Vec2::new(
+        (tiempo * 31.0 + c.fase).sin(),
+        (tiempo * 37.0 + c.fase * 2.0).cos(),
+    ) * r
+        * 0.018
+        * ex.temblor;
+    let centro = c.centro + sacudida;
+
     let (sin_r, cos_r) = c.grados.to_radians().sin_cos();
-    let local = |x: f32, y: f32| {
-        c.centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r)
-    };
+    let local = |x: f32, y: f32| centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r);
     let u = |dx: f32, dy: f32| local(dx * r, dy * r);
+    let elip = |p: Vec2, rx: f32, ry: f32| elipse_rotada(p, rx, ry.max(0.5), c.grados);
 
     let g = (r / 11.0).floor().max(2.0);
+    let borde = (g - 1.0).max(2.0);
     let piel = hsv(hue, 0.62, 0.98, gris);
     let pop = hsv(hue + 0.5, 0.9, 1.0, gris);
+    let iris = hsv(hue + 0.33, 0.8, 0.9, gris);
     let ink = tinta(gris);
     let blanco = desaturar(Color::from_rgb(255, 255, 255), gris);
+    let interior = desaturar(Color::from_rgb(70, 10, 40), gris);
+    let rosa_lengua = desaturar(Color::from_rgb(240, 90, 120), gris);
     let e = estilo as f32;
 
-    // Aura psicodélica.
+    // La mandíbula baja con la boca: arrastra la mano y alarga la cara.
+    let mandibula = ex.abierta * 0.22;
+
+    // Aura psicodélica que pulsa.
     if estilo >= 1 {
+        let pulso = 1.16 + 0.04 * (tiempo * 3.0 + c.fase).sin();
         malla.circle(
             DrawMode::stroke((r / 9.0).floor().max(2.0)),
             u(0.0, 0.0),
-            r * 1.16,
+            r * pulso,
             TOL,
             con_alfa(pop, al(90.0)),
         )?;
     }
 
-    // Chorreones de la cara derritiéndose.
+    // Chorreones de la cara derritiéndose (su largo ondula).
     if estilo >= 2 {
         let goteos = [
             (-0.62, 0.35 + 0.35 * ruido(semilla * 31 + 1)),
@@ -1111,7 +1312,8 @@ fn dibujar_cara(
         ];
         let fino = (r * 0.15).floor();
         for (grosor_g, color) in [(fino + 2.0 * g, ink), (fino, piel)] {
-            for &(dx, largo) in &goteos {
+            for (k, &(dx, largo)) in goteos.iter().enumerate() {
+                let largo = largo * (0.85 + 0.15 * (tiempo * 1.7 + k as f32 * 2.1 + c.fase).sin());
                 let fin = u(dx, 0.95 + largo);
                 malla.line(&[u(dx, 0.7), fin], grosor_g, con_alfa(color, al(255.0)))?;
                 malla.circle(
@@ -1125,34 +1327,80 @@ fn dibujar_cara(
         }
     }
 
-    // Cara con contorno orgánico y borde de tinta.
+    // Cara con contorno orgánico (respira) que se deforma con la mueca:
+    // se alarga al abrir la boca y se ensancha al inflar las mejillas.
+    let ancho_cara = 1.0 - 0.05 * ex.abierta + 0.07 * ex.mejillas;
+    let alto_cara = 1.0 + 0.12 * ex.abierta - 0.03 * ex.mejillas;
     let pts: [Vec2; 36] = std::array::from_fn(|i| {
-            let p = punto_organico(
-                Vec2::ZERO,
-                r,
-                i as f32 / 36.0 * TAU,
-                0.0,
-                fase,
-                0.05 + 0.035 * e + 0.2 * distorsion,
-                0.05 + 0.03 * e + 0.18 * distorsion,
-            );
-            local(p.x, p.y)
-        });
+        let p = punto_organico(
+            Vec2::ZERO,
+            r,
+            i as f32 / 36.0 * TAU,
+            tiempo,
+            fase,
+            0.05 + 0.035 * e + 0.2 * distorsion,
+            0.05 + 0.03 * e + 0.18 * distorsion,
+        );
+        local(p.x * ancho_cara, p.y * alto_cara)
+    });
     malla.polygon(DrawMode::fill(), &pts, con_alfa(piel, al(255.0)))?;
+
+    // Sombreado cel-shading: sombra en el borde inferior y brillo arriba.
+    let sombra: Vec<Vec2> = (0..=14)
+        .map(|k| {
+            let a = 0.05 * PI + k as f32 / 14.0 * 0.80 * PI;
+            u(a.cos() * 0.84 * ancho_cara, a.sin() * 0.84 * alto_cara)
+        })
+        .collect();
+    malla.line(&sombra, g * 1.6, con_alfa(mezclar(piel, ink, 0.28), al(120.0)))?;
+    if detalle {
+        let brillo: Vec<Vec2> = (0..=8)
+            .map(|k| {
+                let a = 1.12 * PI + k as f32 / 8.0 * 0.40 * PI;
+                u(a.cos() * 0.82 * ancho_cara, a.sin() * 0.82 * alto_cara)
+            })
+            .collect();
+        malla.line(&brillo, g, con_alfa(blanco, al(120.0)))?;
+    }
     malla.polygon(DrawMode::stroke(g), &pts, con_alfa(ink, al(255.0)))?;
 
-    // Mejillas de color complementario.
+    // Mejillas de color complementario (se suben e hinchan al sonreír).
     for dx in [-0.62, 0.66] {
         malla.circle(
             DrawMode::fill(),
-            u(dx, 0.28),
-            (r * 0.2).floor().max(2.0),
+            u(dx, 0.28 - 0.10 * ex.mejillas),
+            (r * 0.2 * (1.0 + 0.6 * ex.mejillas)).floor().max(2.0),
             TOL,
-            con_alfa(pop, al(110.0)),
+            con_alfa(pop, al(110.0 + 60.0 * ex.mejillas)),
         )?;
     }
 
-    // Ojos asimétricos mirando hacia arriba.
+    // Nariz (se arruga y sube con el asco o la rabia).
+    if detalle {
+        let nz = ex.nariz;
+        let ny = 0.10 - 0.05 * nz;
+        malla.line(
+            &[
+                u(0.01, ny - 0.10),
+                u(-0.07 - 0.04 * nz, ny + 0.10),
+                u(0.07 + 0.04 * nz, ny + 0.12),
+            ],
+            borde,
+            con_alfa(ink, al(210.0)),
+        )?;
+        if nz > 0.05 {
+            for k in 0..3 {
+                let y = -0.32 + 0.07 * k as f32;
+                malla.line(
+                    &[u(-0.09, y), u(0.0, y + 0.05), u(0.09, y)],
+                    2.0,
+                    con_alfa(ink, al(230.0 * nz.min(1.0))),
+                )?;
+            }
+        }
+    }
+
+    // Ojos asimétricos con párpado, iris y mirada.
     let ojos = [(-0.36, -0.10, 0.23), (0.38, -0.16, 0.29)];
     for (indice, &(dx0, dy0, rel)) in ojos.iter().enumerate() {
         let lado = if indice == 0 { -1.0 } else { 1.0 };
@@ -1161,89 +1409,205 @@ fn dibujar_cara(
         let dy = dy0 + (fase * 1.3 + idx).cos() * 0.12 * distorsion;
         let er = (rel * r * (1.0 + lado * 0.25 * distorsion)).floor().max(3.0);
         let (ox, oy) = (dx * r, dy * r);
-        let ojo = local(ox, oy);
-        let borde = (g - 1.0).max(2.0);
+        let abre = ex.apertura[indice].max(0.0);
+        // Alto del ojo: el párpado "aplasta" la elipse; abierto del todo, un círculo.
+        let ry = er * abre.max(0.07);
 
-        malla.circle(DrawMode::fill(), ojo, er, TOL, con_alfa(blanco, al(255.0)))?;
-        malla.circle(DrawMode::stroke(borde), ojo, er, TOL, con_alfa(ink, al(255.0)))?;
+        // Contorno del ojo: el párpado inferior sube con `feliz` (ojo de risa).
+        let forma: Vec<Vec2> = (0..24)
+            .map(|i| {
+                let a = i as f32 * TAU / 24.0;
+                let (s, co) = a.sin_cos();
+                let y = if s > 0.0 { s * ry * (1.0 - 0.85 * ex.feliz) } else { s * ry };
+                local(ox + co * er, oy + y)
+            })
+            .collect();
+        malla.polygon(DrawMode::fill(), &forma, con_alfa(blanco, al(255.0)))?;
 
-        let (px, py) = (ox + (er * 0.22).floor(), oy - (er * 0.28).floor());
-        let pupila = local(px, py);
-        let pr = (er * 0.5).floor().max(2.0);
-        if estilo == 0 {
-            malla.circle(DrawMode::fill(), pupila, pr, TOL, con_alfa(ink, al(255.0)))?;
-            let reflejo = local(px - (pr / 3.0).floor(), py - (pr / 3.0).floor());
-            malla.circle(
-                DrawMode::fill(),
-                reflejo,
-                (pr / 3.0).floor().max(1.0),
-                TOL,
-                con_alfa(blanco, al(255.0)),
-            )?;
-        } else {
-            // Anillos hipnóticos.
-            let anillos = if estilo == 1 { 3 } else { 4 };
-            for j in 0..anillos {
-                let color = if j % 2 == 0 { pop } else { ink };
-                let radio_anillo = (pr * (1.0 - j as f32 / anillos as f32)).floor().max(1.0);
+        // Pupila: sigue la mirada y converge hacia la nariz si hay bizquera.
+        if ex.feliz < 0.6 {
+            let sq = abre.clamp(0.12, 1.0);
+            let mx = ex.mirada[0] * (1.0 - ex.bizco) - lado * 0.85 * ex.bizco;
+            let my = ex.mirada[1] * (1.0 - ex.bizco);
+            let (px, py) = (ox + mx * er * 0.36, oy + my * er * 0.36 * sq);
+            let pupila = local(px, py);
+            let ri = er * 0.62;
+            let pr = er * 0.34;
+            if estilo == 0 {
+                malla.polygon(DrawMode::fill(), &elip(pupila, ri, ri * sq), con_alfa(iris, al(255.0)))?;
+                malla.polygon(DrawMode::stroke(1.5), &elip(pupila, ri, ri * sq), con_alfa(ink, al(200.0)))?;
+                malla.polygon(DrawMode::fill(), &elip(pupila, pr, pr * sq), con_alfa(ink, al(255.0)))?;
                 malla.circle(
                     DrawMode::fill(),
-                    pupila,
-                    radio_anillo,
+                    local(px - pr * 0.45, py - pr * 0.45 * sq),
+                    (pr * 0.35).max(1.0),
                     TOL,
-                    con_alfa(color, al(255.0)),
+                    con_alfa(blanco, al(255.0)),
                 )?;
+            } else {
+                // Anillos hipnóticos que laten.
+                let anillos = if estilo == 1 { 3 } else { 4 };
+                for j in 0..anillos {
+                    let color = if j % 2 == 0 { pop } else { ink };
+                    let latido = 1.0 + 0.08 * (tiempo * 5.0 + j as f32 * 1.3 + c.fase).sin();
+                    let radio = (ri * (1.0 - j as f32 / anillos as f32) * latido).max(1.0);
+                    malla.polygon(DrawMode::fill(), &elip(pupila, radio, radio * sq), con_alfa(color, al(255.0)))?;
+                }
+            }
+        }
+        malla.polygon(DrawMode::stroke(borde), &forma, con_alfa(ink, al(255.0)))?;
+
+        // Pestañas en la esquina exterior.
+        if detalle && abre > 0.3 {
+            for k in 0..3 {
+                let a = -PI * 0.5 + lado * (0.35 + 0.30 * k as f32);
+                let (s, co) = a.sin_cos();
+                let ini = local(ox + co * er, oy + s * ry);
+                let fin = local(ox + co * er * 1.28, oy + s * ry * 1.0 - er * 0.18);
+                malla.line(&[ini, fin], 2.0, con_alfa(ink, al(255.0)))?;
             }
         }
 
-        // Lágrima de pintura.
+        // Lágrima de pintura: gota que resbala y se desvanece.
         if estilo >= 1 {
             let largo_lagrima = (r * 0.5).floor();
-            let base = local(ox, oy + er);
-            let punta = local(ox, oy + er + largo_lagrima);
-            malla.line(&[base, punta], borde, con_alfa(pop, al(220.0)))?;
+            let avance = (tiempo * 0.6 + c.fase * 0.3 + idx * 0.5).rem_euclid(1.0);
+            let base = local(ox, oy + ry);
+            let punta = local(ox, oy + ry + largo_lagrima * (0.25 + 0.9 * avance));
+            let alfa_lagrima = 220.0 * (1.0 - avance * avance);
+            malla.line(&[base, punta], borde, con_alfa(pop, al(alfa_lagrima)))?;
             malla.circle(
                 DrawMode::fill(),
                 punta,
                 g.max(2.0),
                 TOL,
-                con_alfa(pop, al(220.0)),
+                con_alfa(pop, al(alfa_lagrima)),
             )?;
         }
     }
 
-    // Tercer ojo.
+    // Tercer ojo: se abre y cierra con los otros dos y mira alrededor.
     if estilo >= 2 {
-        let tercero = u(0.0, -0.80);
         let er = (r * 0.11).floor().max(3.0);
-        malla.circle(DrawMode::fill(), tercero, er, TOL, con_alfa(blanco, al(255.0)))?;
-        malla.circle(DrawMode::stroke(2.0), tercero, er, TOL, con_alfa(ink, al(255.0)))?;
-        malla.circle(
+        let ap = ((ex.apertura[0] + ex.apertura[1]) * 0.5).clamp(0.1, 1.2);
+        let tercero = u(0.0, -0.80);
+        let forma = elip(tercero, er, er * ap.min(1.0));
+        malla.polygon(DrawMode::fill(), &forma, con_alfa(blanco, al(255.0)))?;
+        let pupila = local(ex.mirada[0] * er * 0.3, -0.80 * r + ex.mirada[1] * er * 0.3 * ap.min(1.0));
+        malla.polygon(
             DrawMode::fill(),
-            tercero,
-            (er / 2.0).floor().max(1.0),
-            TOL,
+            &elip(pupila, (er / 2.0).max(1.0), (er / 2.0).max(1.0) * ap.min(1.0)),
             con_alfa(pop, al(255.0)),
         )?;
+        malla.polygon(DrawMode::stroke(2.0), &forma, con_alfa(ink, al(255.0)))?;
     }
 
-    // Cejas: una alzada y otra más baja ("hmmm...").
+    // Cejas independientes: altura e inclinación vienen de la expresión.
     let grosor_ceja = (r / 9.0).floor().max(2.0);
-    malla.line(&[u(-0.62, -0.50), u(-0.12, -0.66)], grosor_ceja, con_alfa(ink, al(255.0)))?;
-    malla.line(&[u(0.10, -0.60), u(0.68, -0.54)], grosor_ceja, con_alfa(ink, al(255.0)))?;
+    for lado_ceja in 0..2usize {
+        let h = ex.ceja_h[lado_ceja];
+        let k = ex.ceja_k[lado_ceja];
+        let interior_y = h + k * 0.12;
+        let exterior_y = h - k * 0.12;
+        let (x_ext, x_int) = if lado_ceja == 0 { (-0.62, -0.12) } else { (0.68, 0.10) };
+        let medio = Vec2::new((x_ext + x_int) * 0.5, (interior_y + exterior_y) * 0.5 - 0.035);
+        malla.line(
+            &[u(x_ext, exterior_y), u(medio.x, medio.y), u(x_int, interior_y)],
+            grosor_ceja,
+            con_alfa(ink, al(255.0)),
+        )?;
+    }
+    // Arrugas de la frente al subir las cejas (sorpresa).
+    let levantada = ((-(ex.ceja_h[0] + ex.ceja_h[1]) * 0.5 - 0.58) / 0.22).clamp(0.0, 1.0);
+    if detalle && estilo < 2 && levantada > 0.05 {
+        for y in [-0.88, -0.94] {
+            malla.line(
+                &[u(-0.30, y), u(0.0, y - 0.03), u(0.30, y)],
+                2.0,
+                con_alfa(ink, al(200.0 * levantada)),
+            )?;
+        }
+    }
 
-    // Boquita torcida de duda.
-    let boca: [Vec2; 9] = std::array::from_fn(|k| {
-            let t = k as f32 / 8.0;
-            u(
-                -0.05 + 0.45 * t,
-                0.40 + (0.05 + 0.14 * distorsion) * (t * TAU * 1.5 + fase).sin(),
-            )
-        });
-    malla.line(&boca, g, con_alfa(ink, al(255.0)))?;
+    // Boca: labios con curvatura, interior, dientes y lengua.
+    {
+        const N: usize = 12;
+        let w = ex.ancho;
+        let cx = 0.12 + ex.lado * 0.20;
+        let cy = 0.38;
+        let tiembla = ex.temblor * 0.012 * (tiempo * 45.0 + c.fase).sin();
+        let amp_serp = (0.03 + 0.06 * distorsion)
+            * (1.0 - ex.abierta.min(1.0))
+            * (1.0 - ex.sonrisa.abs().min(1.0));
+        let s_de = |t: f32| 4.0 * t * (1.0 - t);
+        // Labio superior: comisuras suben con la sonrisa y se inclinan con `lado`.
+        let superior = |t: f32| {
+            let esquina = cy - ex.sonrisa * 0.12 + (t * 2.0 - 1.0) * ex.lado * 0.10;
+            esquina
+                + s_de(t) * ex.sonrisa * 0.12
+                + amp_serp * (t * TAU * 1.5 + fase + tiempo * 2.0).sin()
+                + tiembla
+        };
+        let apertura_en = |t: f32| {
+            ex.abierta * 0.42 * s_de(t).sqrt() + ex.sonrisa.max(0.0) * 0.05 * s_de(t) * ex.abierta.min(1.0)
+        };
+        let punto_sup = |t: f32| u(cx + (t * 2.0 - 1.0) * w, superior(t));
+        let punto_inf = |t: f32| u(cx + (t * 2.0 - 1.0) * w, superior(t) + apertura_en(t));
 
-    // Mano en la barbilla.
-    let mano = u(0.26, 0.95);
+        let sup: Vec<Vec2> = (0..=N).map(|i| punto_sup(i as f32 / N as f32)).collect();
+        if ex.abierta < 0.02 {
+            malla.line(&sup, g, con_alfa(ink, al(255.0)))?;
+        } else {
+            let mut contorno = sup.clone();
+            contorno.extend((0..=N).rev().map(|i| punto_inf(i as f32 / N as f32)));
+            malla.polygon(DrawMode::fill(), &contorno, con_alfa(interior, al(255.0)))?;
+
+            // Dientes superiores, con separaciones en las caras grandes.
+            if ex.dientes > 0.05 {
+                let alto_diente = |t: f32| (0.14 * ex.dientes).min(apertura_en(t) * 0.6);
+                let (t0, t1) = (0.10, 0.90);
+                let tramo = 8;
+                let ts: Vec<f32> = (0..=tramo).map(|i| t0 + (t1 - t0) * i as f32 / tramo as f32).collect();
+                let mut dientes: Vec<Vec2> = ts.iter().map(|&t| punto_sup(t)).collect();
+                dientes.extend(ts.iter().rev().map(|&t| {
+                    u(cx + (t * 2.0 - 1.0) * w, superior(t) + alto_diente(t))
+                }));
+                malla.polygon(DrawMode::fill(), &dientes, con_alfa(blanco, al(255.0)))?;
+                if detalle {
+                    for k in 1..4 {
+                        let t = 0.10 + 0.20 * k as f32;
+                        malla.line(
+                            &[
+                                u(cx + (t * 2.0 - 1.0) * w, superior(t)),
+                                u(cx + (t * 2.0 - 1.0) * w, superior(t) + alto_diente(t)),
+                            ],
+                            1.5,
+                            con_alfa(ink, al(150.0)),
+                        )?;
+                    }
+                }
+            }
+            malla.polygon(DrawMode::stroke(g), &contorno, con_alfa(ink, al(255.0)))?;
+
+            // Lengua: asoma por debajo del labio inferior.
+            let lengua = ex.lengua * (ex.abierta * 5.0).min(1.0);
+            if lengua > 0.05 {
+                let base_y = superior(0.5) + apertura_en(0.5) - 0.03 + 0.10 * lengua;
+                let centro_lengua = u(cx + 0.03, base_y);
+                let forma = elip(centro_lengua, r * (0.10 + 0.05 * lengua), r * (0.07 + 0.11 * lengua));
+                malla.polygon(DrawMode::fill(), &forma, con_alfa(rosa_lengua, al(255.0)))?;
+                malla.polygon(DrawMode::stroke(borde), &forma, con_alfa(ink, al(255.0)))?;
+                malla.line(
+                    &[centro_lengua, u(cx + 0.03, base_y + 0.06 + 0.08 * lengua)],
+                    2.0,
+                    con_alfa(ink, al(200.0)),
+                )?;
+            }
+        }
+    }
+
+    // Mano en la barbilla: acompaña a la mandíbula cuando se abre.
+    let mano = u(0.26, 0.95 + mandibula);
     let mr = (r * 0.32).floor();
     malla.circle(
         DrawMode::fill(),
@@ -1253,14 +1617,14 @@ fn dibujar_cara(
         con_alfa(mezclar(piel, ink, 0.10), al(255.0)),
     )?;
     malla.circle(
-        DrawMode::stroke((g - 1.0).max(2.0)),
+        DrawMode::stroke(borde),
         mano,
         mr,
         TOL,
         con_alfa(ink, al(255.0)),
     )?;
     for dx in [-0.12, 0.0, 0.12] {
-        let (mx, my) = (0.26 * r + dx * r, 0.95 * r);
+        let (mx, my) = (0.26 * r + dx * r, (0.95 + mandibula) * r);
         malla.line(
             &[local(mx, my - r * 0.30), local(mx, my - r * 0.08)],
             2.0,
@@ -1268,10 +1632,12 @@ fn dibujar_cara(
         )?;
     }
 
-    // Burbujas de pensamiento.
-    for (dx, dy, rel) in [(0.95, -1.05, 0.09), (1.15, -1.32, 0.13)] {
-        let burbuja = u(dx, dy);
-        let br = (rel * r).floor().max(2.0);
+    // Burbujas de pensamiento que flotan y laten.
+    for (k, (dx, dy, rel)) in [(0.95, -1.05, 0.09), (1.15, -1.32, 0.13)].into_iter().enumerate() {
+        let flota = (tiempo * 1.2 + c.fase + k as f32).sin() * 0.05;
+        let burbuja = u(dx, dy + flota);
+        let latido = 1.0 + 0.10 * (tiempo * 2.0 + k as f32 * 1.7 + c.fase).sin();
+        let br = (rel * r * latido).floor().max(2.0);
         malla.circle(DrawMode::fill(), burbuja, br, TOL, con_alfa(blanco, al(235.0)))?;
         malla.circle(DrawMode::stroke(2.0), burbuja, br, TOL, con_alfa(ink, al(255.0)))?;
     }
