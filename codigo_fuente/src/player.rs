@@ -1174,6 +1174,47 @@ impl Jugador {
         Ok(())
     }
 
+    /// Carrera eufórica mirando a la cámara, para cinemáticas. `pies` es el
+    /// punto de apoyo en pantalla y `escala` cuánto se agranda el personaje.
+    pub fn dibujar_cinematica(
+        &mut self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        pies: Vec2,
+        escala: f32,
+        rotacion: f32,
+        tiempo: f32,
+        alfa: f32,
+    ) -> GameResult {
+        let fase = tiempo * 17.0;
+        self.fijar_euforico(true);
+        self.en_suelo = true;
+        self.direccion = 1;
+        self.reloj_ms = tiempo * 1000.0;
+        self.tiempo_animacion = fase;
+        self.amplitud_paso = 1.0;
+        self.balanceo = fase.sin() * 14.0;
+        self.bob = fase.sin().abs() * 5.0;
+        self.bob_cabeza = (fase - 0.7).sin().abs() * 7.0;
+        self.inclinacion = (tiempo * 9.0).sin() * 4.0;
+        self.cabeza_retraso = (tiempo * 13.0).sin() * 7.0;
+
+        let mut malla = MeshBuilder::new();
+        self.construir_cuerpo(&mut malla, 0.0)?;
+        let cuerpo = Mesh::from_data(ctx, malla.build());
+        // El origen de la malla es el centro del cuerpo: se gira sobre los pies.
+        let arriba = Vec2::new(rotacion.sin(), -rotacion.cos()) * Self::MEDIO_ALTO * escala;
+        lienzo.draw(
+            &cuerpo,
+            DrawParam::new()
+                .dest(pies + arriba)
+                .rotation(rotacion)
+                .scale(Vec2::splat(escala))
+                .color(Color::new(1.0, 1.0, 1.0, alfa)),
+        );
+        Ok(())
+    }
+
     fn construir_cuerpo(&self, malla: &mut MeshBuilder, gris: f32) -> GameResult {
         let (color, _, _, contorno) = self.paleta(gris);
         let energia = if self.euforico {

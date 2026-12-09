@@ -35,6 +35,7 @@ impl EventosVisuales {
         self.flashback_especial = None;
         self.flashback_recurrente = None;
         self.inicio_game_over_ms = None;
+        self.inicio_final_juego_ms = None;
         if modo_infinito {
             return;
         }
@@ -102,7 +103,7 @@ impl EventosVisuales {
     }
 
     pub fn mostrar_caleidoscopio_game_over(&self) -> bool {
-        self.modo_infinito_game_over
+        self.inicio_game_over_ms.is_some() && self.modo_infinito_game_over
     }
 
     pub fn tiempo_game_over(&self, ahora_ms: f64) -> f32 {
@@ -114,9 +115,11 @@ impl EventosVisuales {
         self.nivel_game_over = nivel;
         self.modo_infinito_game_over = modo_infinito;
         self.inicio_game_over_ms = Some(ahora_ms);
+        self.inicio_final_juego_ms = None;
     }
 
     pub fn iniciar_final_juego(&mut self, ahora_ms: f64) {
+        self.inicio_game_over_ms = None;
         self.inicio_final_juego_ms = Some(ahora_ms);
     }
 
@@ -126,7 +129,8 @@ impl EventosVisuales {
     }
 
     pub fn mostrar_despertar_game_over(&self) -> bool {
-        !self.modo_infinito_game_over
+        self.inicio_game_over_ms.is_some()
+            && !self.modo_infinito_game_over
             && self.nivel_game_over >= 20
             && self.nivel_game_over < 30
     }
@@ -282,5 +286,22 @@ mod tests {
 
         eventos.iniciar_final_juego(1000.0);
         assert_eq!(eventos.tiempo_final_juego(2500.0), Some(1.5));
+    }
+
+    #[test]
+    fn entering_a_new_event_clears_the_previous_sequence_clock() {
+        let mut eventos = EventosVisuales::default();
+        eventos.iniciar_final_juego(1000.0);
+        assert!(eventos.tiempo_final_juego(1100.0).is_some());
+
+        eventos.entrar_nivel(20, 2000.0, false);
+        assert_eq!(eventos.tiempo_final_juego(2100.0), None);
+        assert!(!eventos.mostrar_despertar_game_over());
+
+        eventos.iniciar_game_over(20, 2200.0, false);
+        assert!(eventos.mostrar_despertar_game_over());
+        eventos.iniciar_final_juego(2300.0);
+        assert_eq!(eventos.tiempo_final_juego(2400.0), Some(0.1));
+        assert!(!eventos.mostrar_despertar_game_over());
     }
 }
