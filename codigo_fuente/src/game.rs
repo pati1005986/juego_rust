@@ -375,6 +375,7 @@ impl Combo {
 pub enum EstadoJuego {
     Menu,
     Ajustes,
+    IntroInfinito,
     Jugando,
     Transicion,
     Pausa,
@@ -451,6 +452,7 @@ pub struct Juego {
     transicion_nivel: Option<TransicionNivel>,
     eventos: EventosVisuales,
     animacion_caleidoscopio: Option<AnimacionCaleidoscopio>,
+    animacion_intro: Option<crate::intro::IntroInfinito>,
     entrada: EntradaJugador,
     sonidos_pendientes: Vec<Sonido>,
     ultimo_toque_abajo_ms: Option<f64>,
@@ -532,6 +534,7 @@ impl Juego {
             transicion_nivel: None,
             eventos: EventosVisuales::default(),
             animacion_caleidoscopio: None,
+            animacion_intro: None,
             entrada: EntradaJugador::default(),
             sonidos_pendientes: Vec::new(),
             ultimo_toque_abajo_ms: None,
@@ -560,7 +563,7 @@ impl Juego {
         opciones
     }
 
-    fn iniciar_partida(&mut self, nivel: u32, modo_infinito: bool) {
+    fn iniciar_partida(&mut self, nivel: u32, modo_infinito: bool, iniciar_intro: bool) {
         self.nivel = nivel.max(1);
         self.modo_infinito = modo_infinito;
         self.transicion_nivel = None;
@@ -575,7 +578,16 @@ impl Juego {
         self.alerta_enemigos = 0.0;
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
-        self.estado = EstadoJuego::Jugando;
+        self.animacion_intro = if modo_infinito && iniciar_intro {
+            Some(crate::intro::IntroInfinito::default())
+        } else {
+            None
+        };
+        self.estado = if self.animacion_intro.is_some() {
+            EstadoJuego::IntroInfinito
+        } else {
+            EstadoJuego::Jugando
+        };
         self.animacion_caleidoscopio = None;
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
@@ -622,6 +634,17 @@ impl Juego {
             .actualizar(self.reloj_ms, self.estado == EstadoJuego::Jugando);
 
         match self.estado {
+            EstadoJuego::IntroInfinito => {
+                if let Some(intro) = &mut self.animacion_intro {
+                    intro.actualizar(DT);
+                    if intro.terminada() {
+                        self.animacion_intro = None;
+                        self.estado = EstadoJuego::Jugando;
+                    }
+                } else {
+                    self.estado = EstadoJuego::Jugando;
+                }
+            }
             EstadoJuego::Jugando => {
                 self.actualizar_jugando();
                 if self.estado == EstadoJuego::Jugando {
@@ -645,7 +668,7 @@ impl Juego {
             EstadoJuego::GameOver => self.actualizar_game_over(),
             _ => {}
         }
-        if matches!(self.estado, EstadoJuego::Jugando | EstadoJuego::Transicion | EstadoJuego::GameOver | EstadoJuego::Menu) {
+        if matches!(self.estado, EstadoJuego::IntroInfinito | EstadoJuego::Jugando | EstadoJuego::Transicion | EstadoJuego::GameOver | EstadoJuego::Menu) {
             for p in &mut self.particulas_fondo {
                 p.posicion += p.velocidad * DT;
                 let margen = p.radio;
@@ -871,6 +894,7 @@ impl Juego {
             self.progreso.nivel_guardado = 1;
             self.nivel_continuar = 1;
             self.guardar_progreso();
+            self.eventos.iniciar_final_juego(self.reloj_ms);
             return;
         }
 
@@ -936,13 +960,13 @@ impl Juego {
             }
             KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
                 match opciones[self.seleccion_menu] {
-                OpcionMenu::Continuar => self.iniciar_partida(self.nivel_continuar, false),
+                OpcionMenu::Continuar => self.iniciar_partida(self.nivel_continuar, false, false),
                 OpcionMenu::NuevaHistoria => {
                     self.modo_infinito = false;
-                    self.iniciar_partida(1, false);
+                    self.iniciar_partida(1, false, false);
                 }
                 OpcionMenu::Infinito if self.progreso.juego_completado => {
-                        self.iniciar_partida(1, true)
+                        self.iniciar_partida(1, true, true)
                     }
                     OpcionMenu::Infinito => self.intensidad_shake = 4.0,
                 OpcionMenu::Ajustes => self.abrir_ajustes(EstadoJuego::Menu),
@@ -1554,6 +1578,12 @@ impl EventHandler<GameError> for Juego {
         match self.estado {
             EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena)?,
             EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut escena, &self.recursos)?,
+            EstadoJuego::IntroInfinito => {
+                self.dibujar_partida(ctx, &mut escena)?;
+                if let Some(intro) = &self.animacion_intro {
+                    intro.dibujar(ctx, &mut escena, &self.recursos)?;
+                }
+            }
             EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut escena)?,
             EstadoJuego::Transicion => self.dibujar_partida(ctx, &mut escena)?,
             EstadoJuego::Pausa => {
@@ -1571,7 +1601,17 @@ impl EventHandler<GameError> for Juego {
                 if let Some(imagen) = self.eventos.imagen_game_over(self.reloj_ms) {
                     self.dibujar_imagen_evento(&mut escena, imagen, 1.0)?;
                 } else {
-                    let caleidoscopio = if self.eventos.mostrar_caleidoscopio_game_over() {
+                    let despertar = self.eventos.mostrar_despertar_game_over();
+                    if despertar {
+                        crate::despertar::dibujar(
+                            ctx,
+                            &mut escena,
+                            self.eventos.tiempo_game_over(self.reloj_ms),
+                        )?;
+                    }
+                    let caleidoscopio = if !despertar
+                        && self.eventos.mostrar_caleidoscopio_game_over()
+                    {
                         if let Some(animacion) = &self.animacion_caleidoscopio {
                             if !animacion.terminada() {
                                 animacion.dibujar(
@@ -1589,7 +1629,15 @@ impl EventHandler<GameError> for Juego {
                     } else {
                         false
                     };
-                    self.velo(ctx, &mut escena, if caleidoscopio { 0.3 } else { 0.55 })?;
+                    self.velo(
+                        ctx,
+                        &mut escena,
+                        if caleidoscopio || despertar {
+                            0.3
+                        } else {
+                            0.55
+                        },
+                    )?;
                     self.texto_centrado(&mut escena, "GAME OVER", 64.0, 200.0, Color::from_rgb(255, 90, 110),
                         );
                     if self.modo_infinito {
@@ -1610,14 +1658,17 @@ impl EventHandler<GameError> for Juego {
                 }
             }
             EstadoJuego::Victoria => {
-                self.dibujar_partida(ctx, &mut escena)?;
-                self.velo(ctx, &mut escena, 0.7)?;
-                self.texto_centrado(&mut escena, "¡Completaste la historia de Mr. Pati!", 36.0, 220.0, Color::from_rgb(255, 230, 255),
-                );
-                self.texto_centrado(&mut escena, "Modo infinito desbloqueado", 24.0, 280.0, Color::from_rgb(140, 255, 220),
-                );
-                self.texto_centrado(&mut escena, "ENTER: volver al menú", 20.0, 350.0, Color::new(1.0, 1.0, 1.0, 0.8),
-                );
+                let tiempo = self
+                    .eventos
+                    .tiempo_final_juego(self.reloj_ms)
+                    .unwrap_or(0.0);
+                crate::final_juego::dibujar(
+                    ctx,
+                    &mut escena,
+                    &self.recursos,
+                    tiempo,
+                    self.jugador.color,
+                )?;
             }
         }
 
@@ -1662,13 +1713,21 @@ impl EventHandler<GameError> for Juego {
             },
             EstadoJuego::GameOver if !repetido => match tecla {
                 KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::R => {
-                    self.iniciar_partida(1, self.modo_infinito);
+                    self.iniciar_partida(1, self.modo_infinito, false);
                 }
                 KeyCode::Escape => self.volver_al_menu(),
                 _ => {}
             },
             EstadoJuego::Victoria if !repetido => {
-                if matches!(tecla, KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::Escape) {
+                let creditos_listos = self
+                    .eventos
+                    .tiempo_final_juego(self.reloj_ms)
+                    .map_or(false, |tiempo| {
+                        tiempo >= crate::final_juego::DURACION_ANIMACION_S
+                    });
+                if creditos_listos
+                    && matches!(tecla, KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::Escape)
+                {
                     self.volver_al_menu();
                 }
             }

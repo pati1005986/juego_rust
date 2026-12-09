@@ -11,10 +11,13 @@ mod assets;
 mod ajustes;
 #[allow(dead_code)]
 mod caleidoscopio;
+mod despertar;
 mod enemy;
 mod eventos;
+mod final_juego;
 mod fondo;
 mod game;
+mod intro;
 mod physics;
 mod player;
 #[allow(dead_code)]

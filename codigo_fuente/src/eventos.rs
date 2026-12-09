@@ -7,6 +7,7 @@ pub struct EventosVisuales {
     proximo_flashback_ms: f64,
     eventos_historia_habilitados: bool,
     inicio_game_over_ms: Option<f64>,
+    inicio_final_juego_ms: Option<f64>,
     nivel_game_over: u32,
     modo_infinito_game_over: bool,
 }
@@ -20,6 +21,7 @@ impl Default for EventosVisuales {
             proximo_flashback_ms: 5000.0,
             eventos_historia_habilitados: true,
             inicio_game_over_ms: None,
+            inicio_final_juego_ms: None,
             nivel_game_over: 1,
             modo_infinito_game_over: false,
         }
@@ -114,6 +116,21 @@ impl EventosVisuales {
         self.inicio_game_over_ms = Some(ahora_ms);
     }
 
+    pub fn iniciar_final_juego(&mut self, ahora_ms: f64) {
+        self.inicio_final_juego_ms = Some(ahora_ms);
+    }
+
+    pub fn tiempo_final_juego(&self, ahora_ms: f64) -> Option<f32> {
+        let inicio = self.inicio_final_juego_ms?;
+        Some(((ahora_ms - inicio).max(0.0) / 1000.0) as f32)
+    }
+
+    pub fn mostrar_despertar_game_over(&self) -> bool {
+        !self.modo_infinito_game_over
+            && self.nivel_game_over >= 20
+            && self.nivel_game_over < 30
+    }
+
     pub fn imagen_game_over(&self, ahora_ms: f64) -> Option<u32> {
         let transcurrido = (ahora_ms - self.inicio_game_over_ms?).max(0.0);
         if self.modo_infinito_game_over
@@ -161,6 +178,23 @@ mod tests {
         assert_eq!(eventos.flashback_especial_actual(4000.0), None);
         assert!(eventos.animacion_en_curso(3999.0));
         assert!(!eventos.animacion_en_curso(4000.0));
+    }
+
+    #[test]
+    fn special_story_flashbacks_start_on_their_level_and_keep_their_durations() {
+        for nivel in [10, 11, 14, 17] {
+            let mut eventos = EventosVisuales::default();
+            eventos.entrar_nivel(nivel, 2000.0, false);
+
+            assert!(eventos.flashback_especial_actual(2000.0).is_some());
+            assert!(eventos.flashback_especial_actual(4999.0).is_some());
+            assert_eq!(eventos.flashback_especial_actual(5000.0), None);
+        }
+
+        let mut eventos = EventosVisuales::default();
+        eventos.entrar_nivel(20, 2000.0, false);
+        assert!(eventos.flashback_especial_actual(4499.0).is_some());
+        assert_eq!(eventos.flashback_especial_actual(4500.0), None);
     }
 
     #[test]
@@ -225,5 +259,28 @@ mod tests {
         eventos.iniciar_game_over(35, 0.0, false);
         assert!(!eventos.mostrar_caleidoscopio_game_over());
         assert_eq!(eventos.imagen_game_over(0.0), Some(20));
+    }
+
+    #[test]
+    fn story_wake_animation_is_limited_to_levels_twenty_through_twenty_nine() {
+        let mut eventos = EventosVisuales::default();
+        eventos.iniciar_game_over(20, 0.0, false);
+        assert!(eventos.mostrar_despertar_game_over());
+
+        eventos.iniciar_game_over(29, 0.0, false);
+        assert!(eventos.mostrar_despertar_game_over());
+        eventos.iniciar_game_over(30, 0.0, false);
+        assert!(!eventos.mostrar_despertar_game_over());
+        eventos.iniciar_game_over(20, 0.0, true);
+        assert!(!eventos.mostrar_despertar_game_over());
+    }
+
+    #[test]
+    fn final_scene_clock_starts_when_the_story_is_completed() {
+        let mut eventos = EventosVisuales::default();
+        assert_eq!(eventos.tiempo_final_juego(1000.0), None);
+
+        eventos.iniciar_final_juego(1000.0);
+        assert_eq!(eventos.tiempo_final_juego(2500.0), Some(1.5));
     }
 }

@@ -1,5 +1,5 @@
-//! "Los ojos de las manos": animación de caleidoscopio para después del
-//! nivel 20.
+//! "Los ojos de las manos": animación de caleidoscopio para el game over del
+//! modo infinito.
 //!
 //! El personaje (el mismo humanoide pixel-art de `player.rs`) levanta las
 //! manos; en cada palma se abre un ojo. Con esos dos ojos se tapa la cara y
