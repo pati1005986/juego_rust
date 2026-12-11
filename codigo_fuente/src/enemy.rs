@@ -75,10 +75,22 @@ pub struct EntidadGris {
     // --- Salto ---
     temporizador_salto: i32,
     cuadros_anticipacion: i32,
-    saltando_hacia: i32,
     cuadros_aterrizaje: i32,
     polvo: Vec<Polvo>,
     fase_paso: f32,
+
+    /// Salto en vuelo: velocidad horizontal que se mantiene hasta aterrizar.
+    vuelo: Option<f32>,
+    /// Salto elegido durante la anticipación: (impulso, velocidad horizontal).
+    salto_planeado: (f32, f32),
+    /// Se detuvo ante un vacío.
+    al_borde: bool,
+
+    // --- Gestos ---
+    inclinacion: f32,
+    estirado: f32,
+    cabeza: Vec2,
+    manos: [Vec2; 2],
 
     pub sonidos: Vec<Sonido>,
 }
@@ -92,10 +104,10 @@ impl EntidadGris {
     const RADIO_OIDO: f32 = 70.0;
     const DISTANCIA_ALERTA_MAXIMA: f32 = 45.0;
     const FUERZA_SALTO: f32 = -11.5;
-    const ENFRIAMIENTO_SALTO: i32 = 30;
-    const DISTANCIA_MAX_SALTO_PATRULLA: i32 = 78;
-    const ALTURA_MIN_SALTO_PERSECUCION: i32 = 42;
-    const ALTURA_MAX_SALTO_PERSECUCION: i32 = 160;
+    const ENFRIAMIENTO_SALTO: i32 = 18;
+    const GRAVEDAD: f32 = 0.6;
+    /// Impulsos que sabe dar: saltito, salto normal y salto largo.
+    const IMPULSOS: [f32; 3] = [-8.5, Self::FUERZA_SALTO, -13.5];
     const ANTICIPACION_TOTAL: i32 = 7;
     const ATERRIZAJE_TOTAL: i32 = 9;
 
@@ -136,10 +148,16 @@ impl EntidadGris {
             intensidad_alerta: 0.0,
             temporizador_salto: 0,
             cuadros_anticipacion: 0,
-            saltando_hacia: direccion,
             cuadros_aterrizaje: 0,
             polvo: Vec::new(),
             fase_paso: 0.0,
+            vuelo: None,
+            salto_planeado: (Self::FUERZA_SALTO, 0.0),
+            al_borde: false,
+            inclinacion: 0.0,
+            estirado: 0.0,
+            cabeza: Vec2::ZERO,
+            manos: [Vec2::new(-16.0, 15.0), Vec2::new(16.0, 15.0)],
             sonidos: Vec::new(),
         }
     }
@@ -162,6 +180,8 @@ impl EntidadGris {
         self.resto_x = 0.0;
         self.en_suelo = false;
         self.plataforma_actual = None;
+        self.vuelo = None;
+        self.cuadros_anticipacion = 0;
         true
     }
 
@@ -188,7 +208,9 @@ impl EntidadGris {
         let dx = objetivo.centro_x() - self.rect.centro_x();
         let dy = objetivo.centro_y() - self.rect.centro_y();
         let distancia = ((dx * dx + dy * dy) as f32).sqrt();
-        let en_rango = (dx.abs() as f32) < self.rango_deteccion && dy.abs() < 80;
+        // Mientras persigue levanta y baja la vista: no te pierde por un salto.
+        let alto_vision = if self.estado == EstadoIA::Persecucion { 170 } else { 80 };
+        let en_rango = (dx.abs() as f32) < self.rango_deteccion && dy.abs() < alto_vision;
         let de_frente = dx * self.direccion >= -Self::TOLERANCIA_CONO || self.estado == EstadoIA::Persecucion;
         let ve = en_rango && de_frente && self.linea_de_vision(objetivo, plataformas);
         let oye = !ve && distancia < Self::RADIO_OIDO;
@@ -262,44 +284,139 @@ impl EntidadGris {
         }
     }
 
-    /// Dirección a la que saltar si el suelo se acaba y hay otra plataforma
-    /// alcanzable; si no, `None`.
-    fn buscar_salto_de_borde(&self, plataformas: &[Plataforma]) -> Option<i32> {
-        let actual = self.plataforma_actual?;
-        let borde = plataformas[actual].rect;
-        let cerca_del_borde = (self.direccion > 0 && self.rect.derecha() >= borde.derecha() - 4)
-            || (self.direccion < 0 && self.rect.izquierda() <= borde.izquierda() + 4);
-        if !cerca_del_borde {
+    /// Ensaya un salto (o una caída, con `impulso` 0) con la misma física de
+    /// `mover` y devuelve dónde aterrizaría: (plataforma, centro, pies).
+    /// `None` si acaba en el vacío, en una trampa o donde empezó.
+    fn simular(&self, plataformas: &[Plataforma], impulso: f32, vx: f32) -> Option<(usize, i32, i32)> {
+        let origen = self.plataforma_actual;
+        let mut rect = self.rect;
+        let (mut vy, mut resto) = (impulso, 0.0_f32);
+        let mut apoyado = impulso == 0.0;
+        for _ in 0..110 {
+            vy += Self::GRAVEDAD;
+            let dy = vy as i32;
+            resto += vx;
+            let paso = resto as i32;
+            resto -= paso as f32;
+            rect.x += paso;
+            for (i, p) in plataformas.iter().enumerate() {
+                let hb = p.rect_colision();
+                if !rect.colisiona(&hb) || (apoyado && origen == Some(i)) {
+                    continue;
+                }
+                if paso > 0 {
+                    rect.fijar_derecha(hb.izquierda());
+                } else if paso < 0 {
+                    rect.x = hb.derecha();
+                }
+                resto = 0.0;
+            }
+            rect.y += dy;
+            apoyado = false;
+            let mut suelo = None;
+            for (i, p) in plataformas.iter().enumerate() {
+                let hb = p.rect_colision();
+                if !rect.colisiona(&hb) {
+                    continue;
+                }
+                if vy > 0.0 {
+                    rect.fijar_abajo(hb.arriba());
+                    suelo = Some(i);
+                } else if vy < 0.0 {
+                    rect.y = hb.abajo();
+                    vy = 0.0;
+                }
+            }
+            if suelo.is_none() && vy >= 0.0 {
+                let sonda = rect.desplazado(0, 1);
+                suelo = plataformas.iter().position(|p| sonda.colisiona(&p.rect_colision()));
+                if let Some(i) = suelo {
+                    rect.fijar_abajo(plataformas[i].rect_colision().arriba());
+                }
+            }
+            if let Some(i) = suelo {
+                vy = 0.0;
+                apoyado = true;
+                if origen != Some(i) {
+                    return (!plataformas[i].es_trampa).then(|| (i, rect.centro_x(), rect.abajo()));
+                }
+                if impulso != 0.0 {
+                    return None;
+                }
+            }
+            if rect.arriba() > ALTO || rect.derecha() < 0 || rect.izquierda() > ANCHO {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Qué tan lejos queda un punto del destino; la altura pesa el doble.
+    fn coste(x: i32, pies: i32, destino: (i32, i32)) -> i32 {
+        // El destino es el centro del objetivo: sus pies quedan más abajo.
+        (destino.0 - x).abs() + 2 * (destino.1 + 35 - pies).abs()
+    }
+
+    /// El salto que mejor acerca al destino, si alguno merece la pena.
+    fn salto_hacia(&self, plataformas: &[Plataforma], destino: (i32, i32)) -> Option<(f32, f32)> {
+        let actual = Self::coste(self.rect.centro_x(), self.rect.abajo(), destino);
+        let tope = self.velocidad_persecucion.max(3.0);
+        let mut mejor: Option<(i32, f32, f32)> = None;
+        for impulso in Self::IMPULSOS {
+            for factor in [-1.6_f32, -1.2, -0.8, -0.4, 0.4, 0.8, 1.2, 1.6] {
+                let vx = factor * tope;
+                if let Some((_, x, pies)) = self.simular(plataformas, impulso, vx) {
+                    let coste = Self::coste(x, pies, destino);
+                    if coste + 40 < actual && mejor.is_none_or(|(c, _, _)| coste < c) {
+                        mejor = Some((coste, impulso, vx));
+                    }
+                }
+            }
+        }
+        mejor.map(|(_, impulso, vx)| (impulso, vx))
+    }
+
+    /// Salto de patrulla: desde el borde hacia otra plataforma.
+    fn salto_de_patrulla(&self, plataformas: &[Plataforma]) -> Option<(f32, f32)> {
+        if !self.en_el_borde(plataformas, 4) {
             return None;
         }
-        plataformas
-            .iter()
-            .enumerate()
-            .filter(|(i, p)| *i != actual && !p.es_trampa)
-            .any(|(_, p)| {
-                let hueco = if self.direccion > 0 {
-                    p.rect.izquierda() - borde.derecha()
-                } else {
-                    borde.izquierda() - p.rect.derecha()
-                };
-                let diferencia_altura = p.rect.arriba() - borde.arriba();
-                0 < hueco && hueco <= Self::DISTANCIA_MAX_SALTO_PATRULLA && (-70..=34).contains(&diferencia_altura)
-            })
-            .then_some(self.direccion)
+        let dir = self.direccion as f32;
+        [1.0_f32, 1.4, 1.8].into_iter().find_map(|factor| {
+            let vx = dir * self.velocidad_patrulla.max(2.0) * factor;
+            Self::IMPULSOS.into_iter().find(|&i| self.simular(plataformas, i, vx).is_some()).map(|i| (i, vx))
+        })
+    }
+
+    fn en_el_borde(&self, plataformas: &[Plataforma], margen: i32) -> bool {
+        let Some(actual) = self.plataforma_actual else { return false };
+        let borde = plataformas[actual].rect;
+        (self.direccion > 0 && self.rect.derecha() >= borde.derecha() - margen)
+            || (self.direccion < 0 && self.rect.izquierda() <= borde.izquierda() + margen)
     }
 
     fn actualizar_mirada(&mut self, destino: Option<(i32, i32)>) {
         use EstadoIA::*;
+        let objetivo_fijado = matches!((self.estado, destino), (Persecucion | Sospecha, Some(_)));
         let (obj_x, obj_y) = match (self.estado, destino) {
             (Persecucion | Sospecha, Some((x, y))) => (
                 ((x - self.rect.centro_x()) as f32 / 50.0).clamp(-1.0, 1.0),
                 ((y - self.rect.centro_y()) as f32 / 50.0).clamp(-1.0, 1.0),
             ),
-            (Espera | Busqueda, _) => ((self.reloj as f32 * 0.09 + self.fase).sin(), 0.0),
-            _ => (self.direccion as f32, 0.0),
+            _ => {
+                // Sin objetivo, barre la mirada en horizontal y vertical; búsqueda
+                // acelera el barrido para que parezca que revisa todo el entorno.
+                let rapidez = if self.estado == Busqueda { 0.075 } else { 0.043 };
+                let t = self.reloj as f32;
+                (
+                    (t * rapidez + self.fase).sin(),
+                    (t * rapidez * 0.67 + self.fase * 1.37).sin() * 0.85,
+                )
+            }
         };
-        self.mirada_x += (obj_x - self.mirada_x) * 0.25;
-        self.mirada_y += (obj_y - self.mirada_y) * 0.25;
+        let seguimiento = if objetivo_fijado { 0.58 } else { 0.14 };
+        self.mirada_x += (obj_x - self.mirada_x) * seguimiento;
+        self.mirada_y += (obj_y - self.mirada_y) * seguimiento;
     }
 
     // --- Movimiento ---------------------------------------------------
@@ -315,6 +432,8 @@ impl EntidadGris {
             self.rect.y += self.vel_y.round() as i32;
             self.vel_y += 0.65;
             self.vel_x *= 0.985;
+            self.reloj += 1;
+            self.animar(None);
             if self.rect.derecha() < -50 || self.rect.izquierda() > ANCHO + 50 || self.rect.arriba() > ALTO + 50 {
                 self.activa = false;
             }
@@ -352,7 +471,6 @@ impl EntidadGris {
         // 3. Qué quiere hacer este cuadro.
         let mut moviendo = false;
         let mut velocidad = self.velocidad_patrulla;
-        let mut dy = 0;
         match self.estado {
             Patrulla => {
                 moviendo = true;
@@ -364,9 +482,8 @@ impl EntidadGris {
             }
             Persecucion => {
                 velocidad = self.velocidad_persecucion;
-                if let Some((x, y)) = destino {
+                if let Some((x, _)) = destino {
                     let dx = x - self.rect.centro_x();
-                    dy = y - self.rect.centro_y();
                     if dx.abs() > 6 {
                         self.direccion = if dx > 0 { 1 } else { -1 };
                         moviendo = true;
@@ -399,38 +516,57 @@ impl EntidadGris {
         }
 
         // 4. Salto (anticipación -> impulso).
+        self.al_borde = false;
         if self.cuadros_anticipacion > 0 {
             self.cuadros_anticipacion -= 1;
             moviendo = false;
             self.vel_x = 0.0;
             if self.cuadros_anticipacion == 0 && self.en_suelo {
-                self.vel_y = Self::FUERZA_SALTO;
+                let (impulso, vx) = self.salto_planeado;
+                self.vel_y = impulso;
+                self.vel_x = vx;
+                self.resto_x = 0.0;
+                self.vuelo = Some(vx);
                 self.en_suelo = false;
-                self.direccion = self.saltando_hacia;
+                self.direccion = if vx > 0.0 { 1 } else { -1 };
                 self.temporizador_salto = Self::ENFRIAMIENTO_SALTO;
-                let velocidad_salto =
-                    if self.estado == Persecucion { self.velocidad_persecucion } else { self.velocidad_patrulla };
-                self.vel_x = self.direccion as f32 * velocidad_salto;
+                self.estirado = 1.0;
             }
-        } else if self.en_suelo && self.temporizador_salto <= 0 {
-            let candidato = match self.estado {
-                Persecucion => {
-                    let cerca = destino.is_some_and(|(x, _)| (x - self.rect.centro_x()).abs() < 140);
-                    if (-Self::ALTURA_MAX_SALTO_PERSECUCION..=-Self::ALTURA_MIN_SALTO_PERSECUCION).contains(&dy) && cerca {
-                        Some(self.direccion)
-                    } else if dy <= 60 {
-                        self.buscar_salto_de_borde(plataformas)
-                    } else {
-                        None
-                    }
+        } else if self.en_suelo {
+            // Se evalúa cada pocos cuadros: ensayar saltos no es gratis.
+            if self.temporizador_salto <= 0 && self.reloj % 4 == 0 {
+                let plan = match (self.estado, destino) {
+                    (Persecucion, Some(meta)) => self.salto_hacia(plataformas, meta),
+                    (Patrulla, _) => self.salto_de_patrulla(plataformas),
+                    _ => None,
+                };
+                if let Some(plan) = plan {
+                    self.salto_planeado = plan;
+                    self.cuadros_anticipacion = Self::ANTICIPACION_TOTAL;
+                    self.direccion = if plan.1 > 0.0 { 1 } else { -1 };
+                    moviendo = false;
                 }
-                Patrulla => self.buscar_salto_de_borde(plataformas),
-                _ => None,
-            };
-            if let Some(direccion) = candidato {
-                self.cuadros_anticipacion = Self::ANTICIPACION_TOTAL;
-                self.saltando_hacia = direccion;
             }
+            // Persiguiendo no se tira al vacío; solo baja si debajo hay suelo.
+            if moviendo && self.estado == Persecucion && self.en_el_borde(plataformas, 2) {
+                let paso = self.direccion as f32 * velocidad;
+                let baja = destino.is_some_and(|(_, y)| y > self.rect.centro_y() + 30);
+                let seguro = self.simular(plataformas, 0.0, paso).is_some_and(|(_, _, pies)| {
+                    baja || pies <= self.rect.abajo() + 4
+                });
+                if !seguro {
+                    moviendo = false;
+                    self.vel_x = 0.0;
+                    self.resto_x = 0.0;
+                    self.al_borde = true;
+                }
+            }
+        }
+        if let Some(vx) = self.vuelo {
+            // En el aire respeta la trayectoria ensayada.
+            self.vel_x = vx;
+            self.direccion = if vx > 0.0 { 1 } else { -1 };
+            moviendo = false;
         }
 
         // 5. Velocidad con inercia.
@@ -477,7 +613,7 @@ impl EntidadGris {
             }
             self.vel_x = 0.0;
             self.resto_x = 0.0;
-            if self.estado != Persecucion {
+            if self.estado != Persecucion && self.vuelo.is_none() {
                 self.direccion *= -1;
             }
         }
@@ -518,6 +654,7 @@ impl EntidadGris {
 
         if self.en_suelo && !estaba_en_suelo {
             self.cuadros_aterrizaje = Self::ATERRIZAJE_TOTAL;
+            self.vuelo = None;
             for desplazamiento in [-10.0, 0.0, 10.0] {
                 self.polvo.push(Polvo {
                     x: self.rect.centro_x() as f32 + desplazamiento,
@@ -538,6 +675,8 @@ impl EntidadGris {
             p.vida > 0
         });
 
+        self.animar(destino);
+
         // 7. En el borde, en vez de girar de golpe, se detiene a mirar.
         if self.en_suelo && self.estado == Patrulla && self.cuadros_anticipacion == 0 {
             if let Some(indice) = self.plataforma_actual {
@@ -551,8 +690,115 @@ impl EntidadGris {
         }
     }
 
+    // --- Gestos -------------------------------------------------------
+
+    /// Lleva cabeza, torso y manos hacia la pose del momento. Todo se
+    /// interpola, así que los cambios de estado no producen tirones.
+    fn animar(&mut self, destino: Option<(i32, i32)>) {
+        use EstadoIA::*;
+        let dir = self.direccion as f32;
+        let t = self.reloj as f32;
+        let andando = self.en_suelo && self.vel_x.abs() > 0.3;
+        let paso = if andando { self.fase_paso.sin() } else { 0.0 };
+        let respira = (t * 0.06 + self.fase).sin();
+        let alerta = self.intensidad_alerta;
+        let temblor_x = (t * 1.73 + self.fase).sin() * 0.75
+            + (t * 2.91 + self.fase * 1.63).sin() * 0.35;
+        let temblor_y = (t * 2.17 + self.fase * 0.71).sin() * 0.65
+            + (t * 3.37 + self.fase * 1.91).sin() * 0.3;
+        let amplitud_temblor = if self.derrotado { 0.0 } else { 1.0 + alerta * 0.6 };
+
+        let mut manos = [
+            Vec2::new(-16.0 + paso * 7.0, 15.0 + respira)
+                + Vec2::new(temblor_x, -temblor_y) * amplitud_temblor,
+            Vec2::new(16.0 - paso * 7.0, 15.0 + respira)
+                + Vec2::new(-temblor_x, temblor_y) * amplitud_temblor,
+        ];
+        let mut cabeza = Vec2::new(self.mirada_x * 3.0, respira * 0.8 + self.mirada_y)
+            + Vec2::new(temblor_x, temblor_y) * amplitud_temblor;
+        let mut inclinacion = self.vel_x * 0.9 + temblor_x * 0.7 * amplitud_temblor;
+        // El brazo del lado al que mira (0 = izquierdo, 1 = derecho).
+        let delante = usize::from(self.direccion > 0);
+
+        match self.estado {
+            Patrulla => {}
+            // Mano a la barbilla y cuello estirado hacia lo que oyó.
+            Sospecha => {
+                manos[delante] = Vec2::new(dir * 9.0, -3.0 + (t * 0.3).sin());
+                cabeza += Vec2::new(dir * 4.0, -1.0);
+                inclinacion += dir * 2.0;
+            }
+            // Brazos tendidos hacia el jugador, más ansiosos cuanto más cerca.
+            Persecucion => {
+                let hacia = destino
+                    .map(|(x, y)| Vec2::new(x as f32, y as f32) - self.rect.centro())
+                    .map_or(Vec2::new(dir, 0.0), Vec2::normalize_or_zero);
+                for (i, mano) in manos.iter_mut().enumerate() {
+                    let zarpazo = (t * 0.35 + i as f32 * 3.1).sin() * (2.0 + 5.0 * alerta);
+                    *mano = Vec2::new(dir * 8.0 + i as f32 * 8.0 - 4.0, 4.0) + hacia * (15.0 + zarpazo);
+                }
+                cabeza += Vec2::new(dir * 3.0, 2.0);
+                inclinacion += dir * (3.0 + 2.0 * alerta);
+            }
+            // Mano de visera mientras barre con la mirada.
+            Busqueda => {
+                manos[delante] = Vec2::new(self.mirada_x * 13.0, -17.0);
+                cabeza.x = self.mirada_x * 5.0;
+                inclinacion += self.mirada_x * 2.0;
+            }
+            // Se rasca la cabeza, desorientado.
+            Espera => {
+                if self.cuadros_estado < 34 {
+                    manos[delante] = Vec2::new(dir * 12.0 + (t * 0.9).sin() * 3.0, -22.0);
+                    cabeza.y += 2.0;
+                }
+            }
+        }
+
+        if self.cuadros_exclamacion > 18 {
+            // Sobresalto al descubrirte.
+            manos = [Vec2::new(-21.0, -12.0), Vec2::new(21.0, -12.0)];
+            cabeza.y -= 5.0;
+            inclinacion = -dir * 3.0;
+        }
+        if self.al_borde {
+            // Molinetes para no caerse.
+            for (i, mano) in manos.iter_mut().enumerate() {
+                let angulo = t * 0.45 + i as f32 * 3.1;
+                *mano = Vec2::new(i as f32 * 36.0 - 18.0, 0.0) + Vec2::new(angulo.cos(), angulo.sin()) * 8.0;
+            }
+            inclinacion = -dir * 4.0;
+        }
+        if self.cuadros_anticipacion > 0 {
+            // Echa los brazos atrás para tomar impulso.
+            manos = [Vec2::new(-16.0 - dir * 9.0, 8.0), Vec2::new(16.0 - dir * 9.0, 8.0)];
+            cabeza = Vec2::new(dir * 2.0, 4.0);
+        } else if !self.en_suelo {
+            let sube = self.vel_y < 0.0;
+            let y = if sube { -14.0 } else { -2.0 };
+            manos = [Vec2::new(-20.0, y), Vec2::new(20.0, y)];
+            cabeza.y = if sube { -2.0 } else { 2.0 };
+        }
+        if self.derrotado {
+            for (i, mano) in manos.iter_mut().enumerate() {
+                let angulo = t * 0.8 + i as f32 * 2.0;
+                *mano = Vec2::new(angulo.cos() * 22.0, angulo.sin() * 18.0);
+            }
+        }
+
+        for (actual, meta) in self.manos.iter_mut().zip(manos) {
+            *actual += (meta - *actual) * 0.28;
+        }
+        self.cabeza += (cabeza - self.cabeza) * 0.22;
+        self.inclinacion += (inclinacion.clamp(-6.0, 6.0) - self.inclinacion) * 0.18;
+        self.estirado *= 0.86;
+    }
+
     // --- Dibujo -------------------------------------------------------
 
+    /// Dibujo en bloques de 4 px, con la misma gramática que el jugador:
+    /// cabeza enorme, ojos cuadrados, tres tonos y contorno oscuro. Es su
+    /// reverso: flaco, pálido, ojeroso y con el pelo hecho un nido.
     pub fn dibujar(&self, malla: &mut MeshBuilder, tiempo: f32) -> GameResult {
         if !self.activa {
             return Ok(());
@@ -562,19 +808,24 @@ impl EntidadGris {
             Color::new(v, v, v, 1.0)
         };
         let (medio, oscuro, claro, contorno) = (gris(1.0), gris(0.62), gris(1.35), gris(0.18));
+        let (piel, piel_sombra, muy_oscuro) = (claro, gris(1.12), gris(0.40));
+        let (camisa, pantalon, pelo) = (medio, gris(0.34), gris(0.48));
+        let blanco = Color::from_rgb(240, 240, 240);
         let persiguiendo = self.estado == EstadoIA::Persecucion;
-        let cx = self.rect.centro_x() as f32;
+        let alerta = self.intensidad_alerta;
+        let dir = self.direccion as f32;
+        let mut cx = self.rect.centro_x() as f32;
         let pie_y = self.rect.abajo() as f32;
 
         // Halo de amenaza: late más rápido cuanto más cerca está el jugador.
-        if self.intensidad_alerta > 0.05 && !self.derrotado {
-            let pulso = 0.5 + 0.5 * (tiempo * (4.0 + 6.0 * self.intensidad_alerta)).sin();
+        if alerta > 0.05 && !self.derrotado {
+            let pulso = 0.5 + 0.5 * (tiempo * (4.0 + 6.0 * alerta)).sin();
             malla.circle(
                 DrawMode::fill(),
                 Vec2::new(cx, self.rect.centro_y() as f32),
                 34.0 + 6.0 * pulso,
                 1.0,
-                Color::new(0.85, 0.85, 0.85, 0.10 * self.intensidad_alerta),
+                Color::new(0.85, 0.85, 0.85, 0.10 * alerta),
             )?;
         }
         // Sombra.
@@ -583,114 +834,279 @@ impl EntidadGris {
             graphics::Rect::new(cx - 13.0, pie_y - 2.0, 26.0, 4.0),
             Color::new(0.0, 0.0, 0.0, 0.3),
         )?;
+        // Temblor breve e irregular, que aumenta al entrar en alerta.
+        let temblor = if self.derrotado { 0.0 } else { 1.0 + alerta * 0.6 };
+        cx += ((tiempo * 31.0 + self.fase).sin() * 0.65
+            + (tiempo * 47.0 + self.fase * 1.7).sin() * 0.35)
+            * temblor;
 
-        // Anticipación del salto: se agacha; al aterrizar, se aplasta.
+        // Anticipación: se agacha; al saltar se estira; al caer se aplasta.
         let agache = if self.cuadros_anticipacion > 0 {
-            6.0
+            3.0 + 5.0 * (1.0 - self.cuadros_anticipacion as f32 / Self::ANTICIPACION_TOTAL as f32)
         } else {
-            self.cuadros_aterrizaje as f32 / Self::ATERRIZAJE_TOTAL as f32 * 5.0
+            self.cuadros_aterrizaje as f32 / Self::ATERRIZAJE_TOTAL as f32 * 7.0
         };
+        let estira = self.estirado * 5.0;
         let corriendo = self.en_suelo && self.vel_x.abs() > 0.3;
-        let zancada = if corriendo { self.fase_paso.sin() * 5.0 } else { 0.0 };
-        let rebote = if corriendo { self.fase_paso.sin().abs() * 2.0 } else { 0.0 };
-        let inclinacion = if persiguiendo { self.direccion as f32 * 3.0 } else { 0.0 };
+        let rebote = if corriendo { self.fase_paso.sin().abs() * 2.5 } else { 0.0 };
+        let incl = self.inclinacion;
+        let cadera_y = pie_y - 16.0 + agache * 0.7 - rebote - estira * 0.5;
 
-        // Piernas.
-        let en_aire = if self.en_suelo { 0.0 } else { 4.0 };
-        caja(malla, cx - 10.0 + zancada, pie_y - 14.0 - en_aire, 8.0, 14.0, oscuro, contorno)?;
-        caja(malla, cx + 2.0 - zancada, pie_y - 14.0 - en_aire, 8.0, 14.0, oscuro, contorno)?;
-        // Cuerpo.
-        let cuerpo_y = pie_y - 38.0 + agache - rebote;
-        caja(malla, cx - 13.0 + inclinacion * 0.5, cuerpo_y, 26.0, 24.0 - agache * 0.5, medio, contorno)?;
-        // Brazos: adelantados al correr tras el jugador.
-        let brazo = if persiguiendo { self.direccion as f32 * 6.0 } else { zancada * 0.6 };
-        caja(malla, cx - 18.0 + brazo, cuerpo_y + 4.0, 5.0, 14.0, oscuro, contorno)?;
-        caja(malla, cx + 13.0 + brazo, cuerpo_y + 4.0, 5.0, 14.0, oscuro, contorno)?;
-        // Grano de puntillismo.
-        for i in 0..6 {
-            let semilla = (i as f32 * 12.9898 + self.fase).sin() * 43758.547;
-            let fx = semilla.fract().abs();
-            let fy = (semilla * 1.7).fract().abs();
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(cx - 11.0 + fx * 20.0, cuerpo_y + 2.0 + fy * 16.0, 2.0, 2.0),
-                claro,
-            )?;
+        // Piernas flacas con pantalón negro; los zapatos apenas asoman.
+        for (i, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let fase = self.fase_paso + i as f32 * std::f32::consts::PI;
+            let mut pie = Vec2::new(cx + lado * 6.0, pie_y - 3.0);
+            if corriendo {
+                pie.x += fase.sin() * 7.0 * dir;
+                pie.y -= fase.cos().max(0.0) * 6.0;
+            } else if !self.en_suelo {
+                let sube = self.vel_y < 0.0;
+                pie.x += if sube { -dir * 4.0 } else { lado * 3.0 };
+                pie.y -= if sube { 6.0 + i as f32 * 4.0 } else { 1.0 };
+            }
+            let cadera = Vec2::new(cx + lado * 5.0 + incl * 0.2, cadera_y);
+            let doblez = agache * 0.8 + if self.en_suelo { 0.0 } else { 3.0 };
+            let rodilla = cadera.lerp(pie, 0.5) + Vec2::new(dir * doblez, 0.0);
+            hueso(malla, cadera, rodilla, pie, 8.0, pantalon, contorno)?;
+            bloque(malla, pie.x - 6.0 + dir * 3.0, pie.y - 1.0, 12.0, 4.0, oscuro, contorno)?;
         }
-        // Cabeza.
-        let cabeza_y = cuerpo_y - 20.0 - rebote * 0.5;
-        let cabeza_x = cx - 12.0 + inclinacion;
-        caja(malla, cabeza_x, cabeza_y, 24.0, 20.0, medio, contorno)?;
-        // Cresta que se eriza con la sospecha.
-        let cresta = 3.0 + self.sospecha * 7.0;
-        for i in 0..3 {
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(cabeza_x + 5.0 + i as f32 * 6.0, cabeza_y - cresta, 4.0, cresta),
-                oscuro,
-            )?;
+
+        // Camisa holgada, metida a medias en el pantalón.
+        let alto_cuerpo = 12.0 - agache * 0.6 + estira;
+        let torso_x = cx + incl * 0.6;
+        let torso_y = cadera_y + 4.0 - alto_cuerpo;
+        bloque_simple(malla, cx - 8.0 + incl * 0.2, cadera_y - 2.0, 16.0, 8.0, pantalon)?;
+        bloque(malla, torso_x - 14.0, torso_y, 28.0, alto_cuerpo, camisa, contorno)?;
+        let sombra_x = if self.direccion > 0 { torso_x + 10.0 } else { torso_x - 14.0 };
+        bloque_simple(malla, sombra_x, torso_y, 4.0, alto_cuerpo, oscuro)?;
+        bloque_simple(malla, torso_x - 14.0, torso_y + alto_cuerpo - 4.0, 28.0, 4.0, oscuro)?;
+        // Mancha de mugre.
+        bloque_simple(malla, torso_x - 10.0, torso_y + 4.0, 8.0, 4.0, oscuro)?;
+
+        // --- Cabeza -------------------------------------------------------
+        // Tic nervioso: de cuando en cuando da un respingo de lado.
+        let tic = if (self.reloj + (self.fase * 50.0) as u32) % 110 < 3 { 4.0 * dir } else { 0.0 };
+        let cabeza_x = cx + incl + self.cabeza.x + tic;
+        let cabeza_y = torso_y - 28.0 + self.cabeza.y - estira * 0.4;
+        let hx = cabeza_x - 14.0;
+        bloque(malla, hx, cabeza_y, 28.0, 28.0, piel, contorno)?;
+
+        // Ojos cuadrados y enormes como los del jugador, pero hundidos entre
+        // ojeras oscuras. Se abren de par en par al verte.
+        let parpadeo = !persiguiendo && (self.reloj + (self.fase * 30.0) as u32) % 170 < 7;
+        let sobresalto = self.cuadros_exclamacion > 18;
+        let pupila_x = ((self.mirada_x + 1.0) * 0.5).round() * 4.0;
+        for (i, ex) in [hx + 4.0, hx + 16.0].into_iter().enumerate() {
+            let signo_ojo = if i == 0 { -1.0_f32 } else { 1.0 };
+            bloque_simple(malla, ex, cabeza_y + 20.0, 8.0, 4.0, muy_oscuro)?;
+            if parpadeo {
+                bloque_simple(malla, ex, cabeza_y + 16.0, 8.0, 4.0, contorno)?;
+                continue;
+            }
+            // Entorna un ojo al sospechar.
+            let (y0, alto) = if sobresalto {
+                (cabeza_y + 8.0, 12.0)
+            } else if self.estado == EstadoIA::Sospecha && signo_ojo == -dir {
+                (cabeza_y + 16.0, 4.0)
+            } else {
+                (cabeza_y + 12.0, 8.0)
+            };
+            bloque(malla, ex, y0, 8.0, alto, blanco, contorno)?;
+            let huecos = (alto - 4.0) / 4.0;
+            let pupila_y = ((self.mirada_y + 1.0) * 0.5 * huecos).round() * 4.0;
+            bloque_simple(malla, ex + pupila_x, y0 + pupila_y, 4.0, 4.0, contorno)?;
         }
-        // Cuencas oscuras con pupilas pálidas que siguen al jugador.
-        for desfase in [4.0_f32, 14.0] {
-            let ox = cabeza_x + desfase;
-            let oy = cabeza_y + 6.0;
-            malla.rectangle(DrawMode::fill(), graphics::Rect::new(ox, oy, 6.0, 6.0), contorno)?;
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(ox + 2.0 + self.mirada_x * 1.5, oy + 2.0 + self.mirada_y * 1.5, 2.0, 2.0),
-                Color::from_rgb(238, 238, 238),
-            )?;
-        }
+
+        // Nariz larga y caída que apunta hacia donde mira.
+        bloque_simple(malla, hx + 12.0, cabeza_y + 12.0, 4.0, 8.0, piel_sombra)?;
+        let punta_x = if self.direccion > 0 { hx + 12.0 } else { hx + 8.0 };
+        bloque(malla, punta_x, cabeza_y + 20.0, 8.0, 4.0, piel_sombra, contorno)?;
+
+        // Mejillas chupadas y boca floja con un solo diente.
+        let boca_y = cabeza_y + 24.0;
+        bloque_simple(malla, hx + 4.0, boca_y, 4.0, 4.0, oscuro)?;
+        bloque_simple(malla, hx + 20.0, boca_y, 4.0, 4.0, oscuro)?;
         if persiguiendo {
-            // Ceño fruncido.
-            malla.line(
-                &[Vec2::new(cabeza_x + 3.0, cabeza_y + 3.0), Vec2::new(cabeza_x + 11.0, cabeza_y + 6.0)],
-                2.0,
-                contorno,
-            )?;
-            malla.line(
-                &[Vec2::new(cabeza_x + 21.0, cabeza_y + 3.0), Vec2::new(cabeza_x + 13.0, cabeza_y + 6.0)],
-                2.0,
-                contorno,
-            )?;
+            // Jadea con la boca abierta y los dientes mellados.
+            let abierta = (self.reloj as f32 * 0.3).sin().abs() > 0.5 || alerta > 0.6;
+            bloque_simple(malla, hx + 8.0, boca_y, 12.0, if abierta { 8.0 } else { 4.0 }, contorno)?;
+            bloque_simple(malla, hx + 8.0, boca_y, 4.0, 4.0, blanco)?;
+            bloque_simple(malla, hx + 16.0, boca_y, 4.0, 4.0, blanco)?;
+        } else if sobresalto || self.estado == EstadoIA::Busqueda {
+            bloque_simple(malla, hx + 12.0, boca_y, 4.0, 4.0, contorno)?;
+        } else if self.estado == EstadoIA::Sospecha {
+            let x = if self.direccion > 0 { hx + 12.0 } else { hx + 8.0 };
+            bloque_simple(malla, x, boca_y, 8.0, 4.0, contorno)?;
+        } else {
+            bloque_simple(malla, hx + 8.0, boca_y, 12.0, 4.0, contorno)?;
+            let diente = if self.direccion > 0 { hx + 16.0 } else { hx + 8.0 };
+            bloque_simple(malla, diente, boca_y, 4.0, 4.0, blanco)?;
+        }
+
+        // Cejas en escalón: preocupadas (lado interior arriba) y furiosas al
+        // perseguir (lado exterior arriba).
+        let (baja, alta) = (cabeza_y + 8.0, cabeza_y + 4.0);
+        for (i, (x_ext, x_int)) in [(hx + 4.0, hx + 8.0), (hx + 20.0, hx + 16.0)].into_iter().enumerate() {
+            let lado = if i == 0 { -1.0_f32 } else { 1.0 };
+            let (y_ext, y_int) = if persiguiendo {
+                (alta, baja)
+            } else if sobresalto || (self.estado == EstadoIA::Sospecha && lado == dir) {
+                (alta, alta)
+            } else {
+                (baja, alta)
+            };
+            bloque_simple(malla, x_ext, y_ext, 4.0, 4.0, contorno)?;
+            bloque_simple(malla, x_int, y_int, 4.0, 4.0, contorno)?;
+        }
+
+        // Pelo hecho un nido: melena, patillas desiguales, flequillo mellado
+        // y mechones que se erizan cuanto más sospecha (y se ladean con el
+        // viento de la carrera).
+        bloque_simple(malla, hx - 4.0, cabeza_y - 4.0, 36.0, 8.0, pelo)?;
+        bloque_simple(malla, hx - 4.0, cabeza_y + 4.0, 4.0, 16.0, pelo)?;
+        bloque_simple(malla, hx + 28.0, cabeza_y + 4.0, 4.0, 12.0, pelo)?;
+        bloque_simple(malla, hx, cabeza_y + 4.0, 8.0, 4.0, pelo)?;
+        bloque_simple(malla, hx + 20.0, cabeza_y + 4.0, 8.0, 4.0, pelo)?;
+        let viento = (-self.vel_x / self.velocidad_persecucion.max(1.0)).clamp(-1.0, 1.0);
+        let extra = (self.sospecha * 2.0).round();
+        for (i, base) in [1.0_f32, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0].into_iter().enumerate() {
+            let sacudida = if self.sospecha > 0.4 && (tiempo * 14.0 + i as f32 * 1.7).sin() > 0.6 { 4.0 } else { 0.0 };
+            for nivel in 0..(base + extra) as i32 {
+                let desplaza = (viento * nivel as f32 * 3.0).round();
+                bloque_simple(
+                    malla,
+                    hx + i as f32 * 4.0 + desplaza + sacudida,
+                    cabeza_y - 8.0 - nivel as f32 * 4.0,
+                    4.0,
+                    4.0,
+                    pelo,
+                )?;
+            }
+        }
+
+        // Cuello abierto: solapas y uve de piel.
+        bloque_simple(malla, torso_x - 10.0, torso_y, 4.0, 4.0, claro)?;
+        bloque_simple(malla, torso_x + 6.0, torso_y, 4.0, 4.0, claro)?;
+        bloque_simple(malla, torso_x - 6.0, torso_y, 12.0, 4.0, piel_sombra)?;
+        bloque_simple(malla, torso_x - 2.0, torso_y + 4.0, 4.0, 4.0, piel_sombra)?;
+
+        // Brazos flacos por delante, con codo, hasta donde marque el gesto:
+        // manga arremangada, antebrazo marcado y manos grandes.
+        let hombro_y = torso_y + 4.0;
+        for (i, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let hombro = Vec2::new(torso_x + lado * 14.0, hombro_y);
+            let mano = Vec2::new(torso_x, hombro_y) + self.manos[i];
+            let codo = hombro.lerp(mano, 0.5) + Vec2::new(lado * 4.0, 2.0);
+            hueso(malla, hombro, hombro.lerp(codo, 0.5), codo, 8.0, camisa, contorno)?;
+            hueso(malla, codo, codo.lerp(mano, 0.5), mano, 4.0, piel, contorno)?;
+            bloque(malla, codo.x - 4.0, codo.y - 2.0, 8.0, 4.0, claro, contorno)?;
+            let marca = codo.lerp(mano, 0.6);
+            bloque_simple(malla, marca.x - 2.0, marca.y - 2.0, 4.0, 4.0, muy_oscuro)?;
+            bloque(malla, mano.x - 4.0, mano.y - 4.0, 8.0, 8.0, piel, contorno)?;
         }
 
         // Señal sobre la cabeza: "!" al detectar, "?" al sospechar o buscar.
-        let senal_y = cabeza_y - cresta - 16.0 + (tiempo * 6.0).sin() * 1.5;
+        let alto_pelo = 8.0 + (2.0 + extra) * 4.0;
+        let senal_x = cabeza_x;
+        let senal_y = cabeza_y - alto_pelo - 24.0 + (tiempo * 6.0).sin() * 1.5;
         if self.cuadros_exclamacion > 0 {
-            caja(malla, cx - 2.0, senal_y, 4.0, 9.0, Color::WHITE, contorno)?;
-            caja(malla, cx - 2.0, senal_y + 12.0, 4.0, 3.0, Color::WHITE, contorno)?;
+            let piezas = [(0.0, 0.0, 4.0, 12.0), (0.0, 16.0, 4.0, 4.0)];
+            figura(malla, &piezas, senal_x - 2.0, senal_y, Color::WHITE, contorno)?;
         } else if matches!(self.estado, EstadoIA::Sospecha | EstadoIA::Busqueda) {
-            caja(malla, cx - 4.0, senal_y, 8.0, 3.0, claro, contorno)?;
-            caja(malla, cx + 2.0, senal_y + 3.0, 3.0, 4.0, claro, contorno)?;
-            caja(malla, cx - 1.0, senal_y + 7.0, 3.0, 3.0, claro, contorno)?;
-            caja(malla, cx - 1.0, senal_y + 12.0, 3.0, 3.0, claro, contorno)?;
+            let piezas = [(0.0, 0.0, 12.0, 4.0), (8.0, 4.0, 4.0, 4.0), (4.0, 8.0, 8.0, 4.0), (4.0, 16.0, 4.0, 4.0)];
+            figura(malla, &piezas, senal_x - 6.0, senal_y, claro, contorno)?;
         }
 
         // Glitch horizontal al perseguir.
         if persiguiendo && ((tiempo * 17.0 + self.fase).sin() > 0.93) {
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(cx - 16.0 + 4.0 * self.direccion as f32, cabeza_y + 10.0, 32.0, 3.0),
-                con_alfa(claro, 0.7),
-            )?;
+            pixel(malla, cx - 16.0 + 4.0 * dir, cabeza_y + 14.0, 32.0, 3.0, con_alfa(claro, 0.7))?;
         }
 
         for p in &self.polvo {
             let alfa = p.vida as f32 / 14.0;
-            malla.rectangle(
-                DrawMode::fill(),
-                graphics::Rect::new(p.x - 1.5, p.y - 1.5, 3.0, 3.0),
-                Color::new(0.6, 0.6, 0.6, alfa * 0.8),
-            )?;
+            pixel(malla, p.x - 1.5, p.y - 1.5, 3.0, 3.0, Color::new(0.6, 0.6, 0.6, alfa * 0.8))?;
         }
         Ok(())
     }
 }
 
-fn caja(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
-    malla.rectangle(DrawMode::fill(), graphics::Rect::new(x - 2.0, y - 2.0, ancho + 4.0, alto + 4.0), contorno)?;
+fn pixel(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
     malla.rectangle(DrawMode::fill(), graphics::Rect::new(x, y, ancho.max(1.0), alto.max(1.0)), color)?;
+    Ok(())
+}
+
+/// Rectángulo alineado a la grilla de 4 px del jugador.
+fn rect_pixel(x: f32, y: f32, ancho: f32, alto: f32) -> graphics::Rect {
+    const T: f32 = 4.0;
+    graphics::Rect::new(
+        (x / T).round() * T,
+        (y / T).round() * T,
+        ((ancho / T).round() * T).max(T),
+        ((alto / T).round() * T).max(T),
+    )
+}
+
+/// El mismo rectángulo ensanchado 2 px por lado: el contorno.
+fn con_contorno(r: graphics::Rect) -> graphics::Rect {
+    graphics::Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0)
+}
+
+fn bloque_simple(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
+    malla.rectangle(DrawMode::fill(), rect_pixel(x, y, ancho, alto), color)?;
+    Ok(())
+}
+
+/// Bloque de la grilla con contorno de 2 px.
+fn bloque(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
+    let r = rect_pixel(x, y, ancho, alto);
+    malla.rectangle(DrawMode::fill(), con_contorno(r), contorno)?;
+    malla.rectangle(DrawMode::fill(), r, color)?;
+    Ok(())
+}
+
+/// Figura de varias piezas (relativas a `x`, `y`) con un único contorno:
+/// primero todos los contornos y luego todos los rellenos.
+fn figura(
+    malla: &mut MeshBuilder,
+    piezas: &[(f32, f32, f32, f32)],
+    x: f32,
+    y: f32,
+    color: Color,
+    contorno: Color,
+) -> GameResult {
+    for &(px, py, ancho, alto) in piezas {
+        malla.rectangle(DrawMode::fill(), con_contorno(rect_pixel(x + px, y + py, ancho, alto)), contorno)?;
+    }
+    for &(px, py, ancho, alto) in piezas {
+        bloque_simple(malla, x + px, y + py, ancho, alto, color)?;
+    }
+    Ok(())
+}
+
+/// Extremidad articulada de bloques: contorno completo y luego relleno.
+fn hueso(
+    malla: &mut MeshBuilder,
+    a: Vec2,
+    articulacion: Vec2,
+    b: Vec2,
+    grosor: f32,
+    color: Color,
+    contorno: Color,
+) -> GameResult {
+    let mut bloques = Vec::new();
+    for (desde, hasta) in [(a, articulacion), (articulacion, b)] {
+        let pasos = (desde.distance(hasta) / 3.0).ceil().max(1.0) as i32;
+        for i in 0..=pasos {
+            let p = desde.lerp(hasta, i as f32 / pasos as f32);
+            bloques.push(rect_pixel(p.x - grosor / 2.0, p.y - grosor / 2.0, grosor, grosor));
+        }
+    }
+    for r in &bloques {
+        malla.rectangle(DrawMode::fill(), con_contorno(*r), contorno)?;
+    }
+    for r in &bloques {
+        malla.rectangle(DrawMode::fill(), *r, color)?;
+    }
     Ok(())
 }
 
@@ -1198,4 +1614,48 @@ pub fn crear_perseguidor(rng: &mut impl Rng, plataformas: &[Plataforma], indice:
     perseguidor.clon.en_suelo = true;
     perseguidor.plataforma_inicial = Some(indice);
     Entidad::Perseguidor(Box::new(perseguidor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    fn enemigo() -> EntidadGris {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        EntidadGris::nueva(&mut rng, 100, 100, 1.0, 2.0, 200.0)
+    }
+
+    #[test]
+    fn mirada_explora_horizontal_y_vertical_sin_objetivo() {
+        let mut enemigo = enemigo();
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (1.0_f32, -1.0_f32, 1.0_f32, -1.0_f32);
+        for cuadro in 0..900 {
+            enemigo.reloj = cuadro;
+            enemigo.actualizar_mirada(None);
+            min_x = min_x.min(enemigo.mirada_x);
+            max_x = max_x.max(enemigo.mirada_x);
+            min_y = min_y.min(enemigo.mirada_y);
+            max_y = max_y.max(enemigo.mirada_y);
+        }
+        assert!(min_x < -0.7 && max_x > 0.7);
+        assert!(min_y < -0.6 && max_y > 0.6);
+    }
+
+    #[test]
+    fn mirada_se_fija_y_se_reorienta_hacia_el_objetivo() {
+        let mut enemigo = enemigo();
+        enemigo.estado = EstadoIA::Persecucion;
+        let centro = (enemigo.rect.centro_x(), enemigo.rect.centro_y());
+
+        for _ in 0..12 {
+            enemigo.actualizar_mirada(Some((centro.0 + 100, centro.1 + 100)));
+        }
+        assert!(enemigo.mirada_x > 0.9 && enemigo.mirada_y > 0.9);
+
+        for _ in 0..12 {
+            enemigo.actualizar_mirada(Some((centro.0 - 100, centro.1 - 100)));
+        }
+        assert!(enemigo.mirada_x < -0.9 && enemigo.mirada_y < -0.9);
+    }
 }

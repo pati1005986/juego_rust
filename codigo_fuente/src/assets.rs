@@ -85,7 +85,7 @@ impl Recursos {
         let mut rng = StdRng::seed_from_u64(0x5A71);
         let mut efectos = HashMap::new();
         //            sonido                 frecuencia  duración  final   ruido  volumen base
-        let tabla: [(Sonido, f32, f32, f32, f32, f32); 9] = [
+        let tabla: [(Sonido, f32, f32, f32, f32, f32); 11] = [
             (Sonido::Salto, 380.0, 0.14, 720.0, 0.0, 0.30),
             (Sonido::Paso, 140.0, 0.05, 90.0, 0.7, 0.22),
             (Sonido::Aterrizaje, 150.0, 0.10, 55.0, 0.35, 0.35),
@@ -95,6 +95,8 @@ impl Recursos {
             (Sonido::Rugido, 70.0, 0.85, 38.0, 0.6, 0.5),
             (Sonido::Transicion, 220.0, 0.28, 780.0, 0.08, 0.28),
             (Sonido::GameOver, 180.0, 0.9, 60.0, 0.2, 0.45),
+            (Sonido::Flashback, 560.0, 0.34, 180.0, 0.05, 0.22),
+            (Sonido::Victoria, 440.0, 0.65, 880.0, 0.02, 0.24),
         ];
         for (sonido, frecuencia, duracion, final_, ruido, volumen) in tabla {
             let wav = sintetizar_wav(&mut rng, frecuencia, duracion, final_, ruido);

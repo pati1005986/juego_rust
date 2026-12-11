@@ -32,6 +32,8 @@ pub enum Sonido {
     Rugido,
     Transicion,
     GameOver,
+    Flashback,
+    Victoria,
 }
 
 /// Estado de los controles durante un paso de física.

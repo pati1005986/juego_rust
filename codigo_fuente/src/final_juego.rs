@@ -13,9 +13,9 @@
 //!   pinceladas sueltas que siguen un campo de remolinos (noche tipo
 //!   "Noche estrellada") y se vuelven pasteles de amanecer.
 //!
-//! La idea del final se mantiene: el personaje se tapa la cara con las manos
-//! y por fin las baja, se disuelve en polvo de pintura, y alguien despierta
-//! en una cama a medida que entra la luz; al final abre un ojo. Después van
+//! El personaje se tapa la cara, baja las manos y se disuelve en polvo. El
+//! polvo forma en el vacío la silueta de un hombre tumbado que respira, intenta
+//! incorporarse, cae, se sienta, se frota la cara y abre los ojos. Después van
 //! los créditos con los recuerdos.
 //!
 //! Todo se dibuja como polígonos planos en una sola malla por fotograma
@@ -70,8 +70,8 @@ pub fn dibujar(
 // ===========================================================================
 
 /// Todo lo que cambia con el tiempo. Los tiempos coinciden con los del final
-/// original: disolución 3,2-6,6 s, aparece la cama ~6,4 s, luz 8,8-13,8 s,
-/// el ojo se abre a los 13,35 s y la viñeta se levanta 13,2-14,5 s.
+/// original: disolución 3,2-6,6 s, la silueta se forma 6,4-8,8 s, despierta
+/// 8,8-13,8 s y la viñeta se levanta 13,2-14,5 s.
 #[derive(Clone, Copy)]
 struct Fase {
     t: f32,
@@ -79,12 +79,6 @@ struct Fase {
     sueno: f32,
     /// Paleta de amanecer (0 = noche violeta, 1 = oro y rosa).
     alba: f32,
-    /// Visibilidad de la habitación.
-    cuarto: f32,
-    /// Luz dentro de la habitación (de silueta a color).
-    luz: f32,
-    /// Apertura del ojo (0 = cerrado, 1 = abierto).
-    ojo: f32,
     matiz: f32,
 }
 
@@ -93,9 +87,6 @@ fn fase_en(t: f32, matiz: f32) -> Fase {
         t,
         sueno: smooth(t / 0.8) * (1.0 - smooth((t - 5.0) / 3.5)),
         alba: smooth((t - 6.0) / 6.0),
-        cuarto: smooth((t - 6.4) / 2.4),
-        luz: smooth((t - 8.8) / 5.0),
-        ojo: smooth((t - 13.2) / 0.8),
         matiz,
     }
 }
@@ -127,9 +118,9 @@ fn geometria_despertar(tiempo: f32, color_personaje: Color) -> Vec<Forma> {
     fondo_base(&mut v, &f, w, h);
     cielo_impresionista(&mut v, &f, w, h, centro_lente, 1.0);
     lente(&mut v, &f, centro_lente, 290.0, f.sueno, f.matiz, 0.6 + 0.4 * f.sueno, plegado_sueno(tiempo));
-    sol(&mut v, &f);
-    cuarto(&mut v, &f, color_personaje);
+    vacio(&mut v, tiempo);
     personaje_sueno(&mut v, &f, color_personaje, w, h);
+    silueta(&mut v, tiempo);
     vineta(&mut v, &f, w, h);
     v
 }
@@ -490,27 +481,6 @@ fn plegar(escena: &[Forma], n: usize, a: f32, giro: f32, alfa_g: f32, centro: Ve
             salida.push(Forma { puntos, color });
         }
     }
-}
-
-/// Sol-mandala de la ventana: un caleidoscopio pequeño y cálido.
-fn sol(v: &mut Vec<Forma>, f: &Fase) {
-    if f.cuarto < 0.01 {
-        return;
-    }
-    let c = Vec2::new(610.0, 180.0);
-    let a = f.cuarto;
-    for (r, al) in [(150.0, 0.10), (112.0, 0.14), (80.0, 0.20)] {
-        v.push(circulo(c, r, Color::new(1.0, 0.82, 0.5, al * a), SEG_CIRC));
-    }
-    let mut escena = escena_caleidoscopio(f.t * 0.6, 0.10, 110.0, 0.8);
-    for forma in &mut escena {
-        for p in &mut forma.puntos {
-            *p *= 0.9;
-        }
-    }
-    plegar(&escena, 12, 0.0, f.t * 0.12, a, c, v);
-    v.push(circulo(c, 30.0, Color::new(1.0, 0.93, 0.66, a), 32));
-    v.push(circulo(c, 20.0, Color::new(1.0, 0.99, 0.9, a), 32));
 }
 
 // ===========================================================================
@@ -880,282 +850,180 @@ fn personaje_sueno(v: &mut Vec<Forma>, f: &Fase, color: Color, w: f32, h: f32) {
 }
 
 // ===========================================================================
-// Habitación (pixel-art + pinceladas)
+// El despertar: silueta de polvo en el vacío (guiado por alfin.py)
 // ===========================================================================
 
-/// Pintor con transparencia global, para fundir la habitación con el sueño.
-struct Capa<'a> {
-    v: &'a mut Vec<Forma>,
-    a: f32,
+/// Lado del píxel de esta escena.
+const P: f32 = 4.0;
+const INICIO_SILUETA: f32 = 6.4;
+const DURACION_SILUETA: f32 = 2.4;
+const INICIO_DESPERTAR: f32 = 8.8;
+const DURACION_DESPERTAR: f32 = 5.0;
+const VIDA_MOTA: f32 = 1.2;
+
+/// Cuadrado de un píxel, en coordenadas de la rejilla de baja resolución.
+fn punto(v: &mut Vec<Forma>, x: f32, y: f32, c: Color) {
+    v.push(rect_esq(x.floor() * P, y.floor() * P, P, P, c));
 }
 
-fn s6(x: f32) -> f32 {
-    (x / PX).round() * PX
-}
-
-impl Capa<'_> {
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
-        self.v.push(rect_esq(x, y, w, h, con_alfa(c, self.a)));
-    }
-    /// Rectángulo ajustado a la rejilla de 6 px.
-    fn px(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
-        let (x0, y0) = (s6(x), s6(y));
-        let (x1, y1) = (s6(x + w).max(x0 + PX), s6(y + h).max(y0 + PX));
-        self.rect(x0, y0, x1 - x0, y1 - y0, c);
-    }
-    fn poli(&mut self, pts: Vec<Vec2>, c: Color) {
-        self.v.push(Forma { puntos: pts, color: con_alfa(c, self.a) });
-    }
-}
-
-/// Color de algo "en sombra": silueta indigo antes de que entre la luz.
-fn en_sombra(c: Color) -> Color {
-    Color::new(c.r * 0.22 + 0.10, c.g * 0.20 + 0.085, c.b * 0.24 + 0.19, 1.0)
-}
-
-fn iluminar(c: Color, luz: f32) -> Color {
-    mezcla_c(en_sombra(c), c, luz)
-}
-
-const VENTANA: (f32, f32, f32, f32) = (520.0, 70.0, 180.0, 220.0);
-const SUELO_Y: f32 = 492.0;
-const CABEZA: Vec2 = Vec2::new(206.0, 392.0);
-const OJO: Vec2 = Vec2::new(222.0, 386.0);
-
-fn cuarto(v: &mut Vec<Forma>, f: &Fase, color_pj: Color) {
-    if f.cuarto < 0.001 {
+/// Vacío negro con espirales blancas que giran despacio.
+fn vacio(v: &mut Vec<Forma>, t: f32) {
+    let a = smooth((t - 5.0) / 1.4);
+    if a <= 0.0 {
         return;
     }
-    let t = f.t;
-    let l = f.luz;
-    let (w, _h) = (ANCHO as f32, ALTO as f32);
-    let (vx, vy, vw, vh) = VENTANA;
-
-    // --- Pared: cuatro rectángulos alrededor de la ventana + pinceladas.
-    let pared = iluminar(Color::from_rgb(214, 170, 160), l);
-    {
-        let mut c = Capa { v, a: f.cuarto };
-        c.rect(0.0, 0.0, w, vy, pared);
-        c.rect(0.0, vy + vh, w, SUELO_Y - (vy + vh), pared);
-        c.rect(0.0, vy, vx, vh, pared);
-        c.rect(vx + vw, vy, w - (vx + vw), vh, pared);
-    }
-    {
-        let calida = iluminar(Color::from_rgb(244, 206, 150), l);
-        let color = move |_p: Vec2, a: f32| {
-            let base = if a > 0.72 { mezcla_c(pared, calida, 0.6) } else { pared };
-            tono(base, 0.82 + 0.36 * (a * 3.7).fract())
-        };
-        let flujo = move |p: Vec2| PI / 2.0 + 0.45 * (p.x * 0.02 + t * 0.5).sin() + 0.3;
-        for (celda, largo, ancho, sem) in [(36.0, 56.0, 18.0, 5), (22.0, 30.0, 10.0, 9)] {
-            let cap = Pinceladas { celda, largo, ancho, opacidad: 0.8 * f.cuarto, semilla: sem };
-            capa_pinceladas(v, &cap, (0.0, 0.0, w, SUELO_Y), Some((vx - 8.0, vy - 8.0, vw + 16.0, vh + 16.0)), t, &flujo, &color);
+    let (w, h) = (ANCHO as f32, ALTO as f32);
+    v.push(rect_esq(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, a)));
+    let giro = (t * 10.0).floor() / 10.0;
+    let espirales: [(f32, f32, f32, f32); 5] = [
+        (0.12, 0.24, 70.0, 0.55),
+        (0.82, 0.20, 105.0, 0.80),
+        (0.38, 0.13, 38.0, 0.28),
+        (0.66, 0.46, 38.0, 0.28),
+        (0.08, 0.60, 45.0, 0.35),
+    ];
+    for (k, (fx, fy, radio, brillo)) in espirales.into_iter().enumerate() {
+        let sentido = if k % 2 == 0 { 1.0 } else { -1.0 };
+        for i in 0..240 {
+            let u = i as f32 / 240.0;
+            let ang = u * TAU * 3.0 + giro * 0.35 * sentido + k as f32;
+            let pos = Vec2::new(w * fx, h * fy) + Vec2::new(ang.cos(), ang.sin()) * radio * u;
+            punto(v, pos.x / P, pos.y / P, Color::new(brillo, brillo, brillo, a));
         }
     }
-
-    // --- Suelo de tablas.
-    {
-        let mut c = Capa { v, a: f.cuarto };
-        let tabla_a = iluminar(Color::from_rgb(158, 104, 84), l);
-        let tabla_b = iluminar(Color::from_rgb(134, 86, 72), l);
-        let mut y = SUELO_Y;
-        let mut i = 0;
-        while y < ALTO as f32 {
-            c.rect(0.0, y, w, 24.0, if i % 2 == 0 { tabla_a } else { tabla_b });
-            c.rect(0.0, y, w, PX / 2.0, tono(tabla_b, 0.7));
-            y += 24.0;
-            i += 1;
-        }
-    }
-    {
-        let tabla = iluminar(Color::from_rgb(170, 116, 90), l);
-        let color = move |_p: Vec2, a: f32| tono(tabla, 0.8 + 0.4 * a);
-        let flujo = |_p: Vec2| 0.06;
-        let cap = Pinceladas { celda: 28.0, largo: 54.0, ancho: 9.0, opacidad: 0.55 * f.cuarto, semilla: 17 };
-        capa_pinceladas(v, &cap, (0.0, SUELO_Y, w, ALTO as f32), None, t, &flujo, &color);
-    }
-
-    // --- Ventana (marco pixel-art).
-    {
-        let mut c = Capa { v, a: f.cuarto };
-        let madera = iluminar(Color::from_rgb(112, 74, 62), 0.3 + 0.7 * l);
-        let borde = tono(madera, 0.6);
-        c.rect(vx - 12.0, vy - 12.0, vw + 24.0, 12.0, madera);
-        c.rect(vx - 12.0, vy + vh, vw + 24.0, 12.0, madera);
-        c.rect(vx - 12.0, vy, 12.0, vh, madera);
-        c.rect(vx + vw, vy, 12.0, vh, madera);
-        c.rect(vx + vw / 2.0 - 6.0, vy, 12.0, vh, madera);
-        c.rect(vx, vy + vh * 0.45 - 6.0, vw, 12.0, madera);
-        c.rect(vx - 24.0, vy + vh + 12.0, vw + 48.0, 12.0, borde);
-        c.rect(vx - 12.0, vy - 12.0, vw + 24.0, 3.0, tono(madera, 1.3));
-    }
-
-    cama(v, f, color_pj);
-    haz_de_luz(v, f);
-    ojo_final(v, f);
 }
 
-fn cama(v: &mut Vec<Forma>, f: &Fase, color_pj: Color) {
-    let t = f.t;
-    let l = f.luz;
-    let mut c = Capa { v, a: f.cuarto };
-    let (madera, sabana, almohada) = (
-        iluminar(Color::from_rgb(124, 80, 62), l),
-        iluminar(Color::from_rgb(244, 234, 220), l),
-        iluminar(Color::from_rgb(252, 248, 240), l),
-    );
-    let piel = iluminar(Color::from_rgb(238, 188, 154), l);
-    let pelo = iluminar(Color::from_rgb(70, 42, 38), l);
-
-    // Estructura de la cama.
-    c.px(118.0, 340.0, 30.0, 136.0, madera);
-    c.px(118.0, 340.0, 30.0, PX, tono(madera, 1.3));
-    c.px(566.0, 410.0, 26.0, 66.0, madera);
-    c.px(566.0, 410.0, 26.0, PX, tono(madera, 1.3));
-    c.px(118.0, 452.0, 474.0, 24.0, tono(madera, 0.85));
-    c.px(118.0, 476.0, 18.0, 18.0, tono(madera, 0.7));
-    c.px(574.0, 476.0, 18.0, 18.0, tono(madera, 0.7));
-    c.px(148.0, 430.0, 418.0, 24.0, sabana);
-    c.px(148.0, 430.0, 418.0, PX, tono(sabana, 1.05));
-
-    // Almohada y cabeza (círculo de píxeles).
-    c.px(160.0, 410.0, 96.0, 30.0, almohada);
-    c.px(160.0, 434.0, 96.0, PX, tono(almohada, 0.82));
-    let mut y = CABEZA.y - 30.0;
-    while y < CABEZA.y + 30.0 {
-        let mut x = CABEZA.x - 30.0;
-        while x < CABEZA.x + 30.0 {
-            let p = Vec2::new(x + PX / 2.0, y + PX / 2.0);
-            let d = p - CABEZA;
-            if d.x * d.x + d.y * d.y < 30.0 * 30.0 {
-                let es_pelo = d.x < -8.0 || d.y < -20.0;
-                let col = if es_pelo { pelo } else { piel };
-                c.px(x, y, PX, PX, col);
-            }
-            x += PX;
-        }
-        y += PX;
+/// Cuánto se ha incorporado (0 tumbado, 1 sentado): respira, lo intenta,
+/// se deja caer y por fin se sienta.
+fn elevacion(t: f32) -> f32 {
+    if t < 0.16 {
+        0.0
+    } else if t < 0.34 {
+        0.20 * ((t - 0.16) / 0.18 * PI).sin()
+    } else if t < 0.46 {
+        0.0
+    } else {
+        let x = ((t - 0.46) / 0.54).min(1.0);
+        smooth(x) + 0.05 * (x * PI).sin()
     }
-    c.px(CABEZA.x + 24.0, CABEZA.y + 2.0, 12.0, 12.0, piel);
-    c.px(CABEZA.x + 14.0, CABEZA.y + 18.0, 18.0, PX, tono(piel, 0.7));
+}
 
-    // Colcha de parches simétricos, con respiración suave.
-    let respira = if l > 0.0 { (t * 1.6).sin() * 3.0 * l } else { 0.0 };
-    let (x0, x1) = (232.0, 566.0);
-    let matiz = f.matiz;
-    let mut x = x0;
-    while x < x1 {
-        let u = (x - x0 + PX / 2.0) / (x1 - x0);
-        let perfil = (u * PI).sin().powf(0.7);
-        let alto = 46.0 * perfil + respira * perfil;
-        let top = s6(436.0 - alto);
-        let ix = ((x - x0) / 24.0) as i32;
-        let ix = ix.min(13 - ix);
-        let mut ys = top;
-        while ys < 452.0 {
-            let iy = ((ys - 380.0) / 24.0).floor() as i32;
-            let fin = (s6(380.0 + (iy + 1) as f32 * 24.0)).min(452.0).max(ys + PX);
-            let a = hash2(ix, iy, 71);
-            let col = iluminar(hsv(matiz + ACENTOS[(a * 4.99) as usize], 0.55, 0.78 + 0.2 * (a * 9.0).fract(), 1.0), l);
-            c.rect(x, ys, PX, fin - ys, col);
-            ys = fin;
-        }
-        c.rect(x, top, PX, 3.0, tono(iluminar(hsv(matiz + 0.58, 0.3, 1.0, 1.0), l), 1.0));
-        x += PX;
+fn silueta(v: &mut Vec<Forma>, tiempo: f32) {
+    let rel = tiempo - INICIO_SILUETA;
+    if rel < -VIDA_MOTA {
+        return;
     }
-    // Cruces en el centro de cada parche.
-    for ix in 0..14 {
-        let cx = x0 + ix as f32 * 24.0 + 12.0;
-        let u = (cx - x0) / (x1 - x0);
-        let top = 436.0 - 46.0 * (u * PI).sin().powf(0.7);
-        for iy in 0..2 {
-            let cy = 380.0 + iy as f32 * 24.0 + 12.0;
-            if cy > top + 14.0 && cy < 446.0 {
-                let a = hash2(ix.min(13 - ix), iy, 71);
-                let col = iluminar(hsv(matiz + ACENTOS[(a * 4.99) as usize] + 0.5, 0.4, 1.0, 1.0), l);
-                c.px(cx - 3.0, cy - 9.0, 6.0, 18.0, col);
-                c.px(cx - 9.0, cy - 3.0, 18.0, 6.0, col);
+    // Animación a 12 cuadros por segundo, como un sprite.
+    let tc = (tiempo * 12.0).floor() / 12.0;
+    let t = ((tc - INICIO_DESPERTAR) / DURACION_DESPERTAR).clamp(0.0, 1.0);
+    let alba = smooth((t - 0.30) / 0.70);
+    let (gw, gh) = ((ANCHO as f32 / P) as usize, (ALTO as f32 / P) as usize);
+    let alto = gh as f32;
+    let centro_x = gw as f32 * 0.5;
+    let suelo = (alto * 0.81).floor();
+
+    // Amanecer cálido a su espalda y charco de luz bajo el cuerpo.
+    let base = Vec2::new(centro_x, suelo) * P;
+    for i in 1..=14 {
+        let r = i as f32 / 14.0;
+        let calido = Color::new(1.0, 0.94, 0.84, 0.045 * alba);
+        v.push(circulo(base - Vec2::new(0.0, alto * 0.12 * P), alto * 0.55 * P * r, calido, 48));
+        let charco = Color::new(1.0, 1.0, 1.0, 0.025 * smooth(rel / DURACION_SILUETA));
+        v.push(elipse(base, alto * 0.45 * P * r, alto * 0.07 * P * r, charco));
+    }
+
+    // Esqueleto visto de lado; los ángulos se miden con la y hacia arriba.
+    let desde = |o: Vec2, ang: f32, largo: f32| o + Vec2::new(ang.cos(), -ang.sin()) * largo;
+    let (torso, pierna, brazo) = (alto * 0.15, alto * 0.10, alto * 0.07);
+    let (gt, gm, rc) = (alto * 0.05, alto * 0.028, alto * 0.036);
+    let e = elevacion(t);
+    let ec = e.clamp(0.0, 1.0);
+    let cadera = Vec2::new(centro_x - alto * 0.07, suelo - gt / 2.0 - 1.0);
+    let a = PI - (PI - 1.35) * e + 0.03 * (tc * 2.4).sin() * (1.0 - ec);
+    let hombro = desde(cadera, a, torso);
+    let flex = (ec * PI).sin();
+    let muslo = 0.06 + 0.32 * flex + 0.12 * ec;
+    let tibia = -(0.05 + 0.18 * flex + 0.12 * ec);
+    let u1 = -2.3 * ec;
+    let f1 = -0.12 - 1.5 * ec;
+    let codo = desde(hombro, u1, brazo);
+    let mano = desde(codo, f1, brazo);
+    // Al final, el otro brazo sube y se frota la cara.
+    let g = smooth((t - 0.72) / 0.2);
+    let codo2 = desde(hombro, u1 * (1.0 - g) + 0.55 * g, brazo);
+    let mano2 = desde(codo2, f1 * (1.0 - g) + (1.75 + 0.18 * (tc * 14.0).sin()) * g, brazo);
+    let cabeza = desde(hombro, a - 0.22 * ec, rc + 1.0) - Vec2::new(0.0, 2.0 * (1.0 - ec));
+
+    // (inicio, fin, radio, en primer plano), de atrás hacia delante.
+    let mut partes: Vec<(Vec2, Vec2, f32, bool)> = Vec::new();
+    for (extra, delante) in [(0.07, false), (0.0, true)] {
+        let rodilla = desde(cadera, muslo + extra, pierna);
+        let mut pie = desde(rodilla, tibia + extra, pierna);
+        pie.y = pie.y.min(suelo - gm / 2.0);
+        partes.push((cadera, rodilla, gm / 2.0, delante));
+        partes.push((rodilla, pie, gm / 2.0, delante));
+    }
+    partes.push((hombro, codo, gm / 2.0, false));
+    partes.push((codo, mano, gm / 2.0, false));
+    partes.push((cadera, hombro, gt / 2.0, true));
+    partes.push((cabeza, cabeza, rc, true));
+    partes.push((hombro, codo2, gm / 2.0, true));
+    partes.push((codo2, mano2, gm / 2.0, true));
+
+    let mut celdas: Vec<Option<bool>> = vec![None; gw * gh];
+    for (ini, fin, radio, delante) in partes {
+        let ab = fin - ini;
+        let min = ini.min(fin) - Vec2::splat(radio + 1.0);
+        let max = ini.max(fin) + Vec2::splat(radio + 1.0);
+        for j in (min.y.max(0.0) as usize)..(max.y.max(0.0) as usize + 1).min(gh) {
+            for i in (min.x.max(0.0) as usize)..(max.x.max(0.0) as usize + 1).min(gw) {
+                let q = Vec2::new(i as f32 + 0.5, j as f32 + 0.5);
+                let u = ((q - ini).dot(ab) / ab.length_squared().max(0.001)).clamp(0.0, 1.0);
+                if q.distance(ini + ab * u) <= radio {
+                    celdas[j * gw + i] = Some(delante);
+                }
             }
         }
     }
-    c.px(x0, 446.0, x1 - x0 + 6.0, PX, tono(iluminar(hsv(matiz, 0.5, 0.5, 1.0), l), 0.8));
 
-    // Brazo sobre la colcha.
-    c.px(270.0, 400.0 - respira * 0.4, 54.0, 12.0, piel);
-    c.px(324.0, 394.0 - respira * 0.4, 18.0, 18.0, piel);
-    c.px(270.0, 406.0 - respira * 0.4, 54.0, 6.0, tono(piel, 0.8));
-    let _ = color_pj;
-}
+    let luz = (70.0 + 25.0 * alba) / 255.0;
+    let borde = (150.0 + 70.0 * alba) / 255.0;
+    for j in 1..gh - 1 {
+        for i in 1..gw - 1 {
+            let Some(delante) = celdas[j * gw + i] else {
+                continue;
+            };
+            let orilla = [j * gw + i - 1, j * gw + i + 1, (j - 1) * gw + i, (j + 1) * gw + i]
+                .iter()
+                .any(|&n| celdas[n].is_none());
+            let tono_base = if orilla { borde } else if delante { luz } else { luz - 0.11 };
+            let color = Color::new(tono_base, tono_base, tono_base + 0.045, 1.0);
 
-/// Haz de luz que baja de la ventana y se descompone como un prisma, con
-/// motas de polvo que brillan.
-fn haz_de_luz(v: &mut Vec<Forma>, f: &Fase) {
-    if f.luz <= 0.0 {
-        return;
+            // El polvo llega desde arriba a la izquierda y se posa.
+            let azar = hash2(i as i32, j as i32, 23);
+            let barrido = ((i as f32 - centro_x) / (alto * 0.7) + 0.5).clamp(0.0, 1.0);
+            let d = rel - (0.5 * azar + 0.5 * barrido) * DURACION_SILUETA;
+            let (x, y) = (i as f32, j as f32);
+            if d >= 0.0 {
+                punto(v, x, y, color);
+                // Reflejo tenue en el suelo invisible.
+                let hondo = suelo - y;
+                if hondo >= 0.0 && hondo < alto * 0.25 {
+                    punto(v, x, suelo + hondo, con_alfa(color, 0.27 * (1.0 - hondo / (alto * 0.25))));
+                }
+            } else if d > -VIDA_MOTA {
+                let px = x + (5.0 + 14.0 * azar) * d;
+                let py = y + (3.0 + 12.0 * (azar * 7.0).fract()) * d;
+                punto(v, px, py, Color::new(0.85, 0.85, 0.9, 1.0 + d / VIDA_MOTA));
+            }
+        }
     }
-    let t = f.t;
-    let mut c = Capa { v, a: f.cuarto };
-    let a = (0.10 + 0.04 * (t * 1.7).sin()) * f.luz;
-    let (s0, s1) = (Vec2::new(528.0, 150.0), Vec2::new(700.0, 250.0));
-    let (i0, i1) = (Vec2::new(120.0, 420.0), Vec2::new(380.0, 500.0));
-    c.poli(vec![s0, s1, i1, i0], Color::new(1.0, 0.88, 0.6, a * 0.9));
-    let franjas = 6;
-    for i in 0..franjas {
-        let (u0, u1) = (i as f32 / franjas as f32, (i + 1) as f32 / franjas as f32);
-        c.poli(
-            vec![lerp2(s0, s1, u0), lerp2(s0, s1, u1), lerp2(i0, i1, u1), lerp2(i0, i1, u0)],
-            hsv(u0 * 0.78 + 0.02 * t, 0.6, 1.0, a * 0.8),
-        );
-    }
-    for i in 0..40_u32 {
-        let s = hash(i + 500);
-        let u = (hash(i) + t * 0.02 * (0.5 + hash(i + 77))).fract();
-        let p = lerp2(lerp2(s0, s1, s), lerp2(i0, i1, s), u) + Vec2::new((t * 0.8 + i as f32).sin() * 6.0, (t * 0.6 + i as f32).cos() * 4.0);
-        let brillo = (0.5 + 0.5 * (t * 3.0 + i as f32).sin()) * f.luz;
-        let lado = 3.0 + 3.0 * hash(i + 900);
-        c.rect(p.x, p.y, lado, lado, hsv(0.1 + 0.8 * hash(i + 11) * 0.3, 0.35, 1.0, 0.85 * brillo));
-    }
-    // Resplandor cálido sobre la cabeza.
-    let pulso = 0.5 + 0.5 * (t * 2.4).sin();
-    for k in 0..5 {
-        let r = 60.0 + 24.0 * k as f32 + 30.0 * f.luz;
-        c.v.push(circulo(CABEZA + Vec2::new(-6.0, -14.0), r, Color::new(1.0, 0.76, 0.42, 0.05 * f.luz * (0.6 + 0.4 * pulso) * f.cuarto), 40));
-    }
-}
 
-/// Ojo de la cara: línea cerrada que se abre al final, con destello.
-fn ojo_final(v: &mut Vec<Forma>, f: &Fase) {
-    let mut c = Capa { v, a: f.cuarto };
-    let l = f.luz;
-    let o = f.ojo;
-    let tinta = iluminar(Color::from_rgb(40, 22, 28), l);
-    let (ex, ey) = (OJO.x - 18.0, OJO.y);
-    if o < 0.12 {
-        c.px(ex, ey + 3.0, 36.0, PX, tinta);
-        c.px(ex, ey + 9.0, PX, PX, tinta);
-        c.px(ex + 30.0, ey + 9.0, PX, PX, tinta);
-        return;
-    }
-    let alto = (PX + 18.0 * o).min(24.0);
-    let cy = ey + 6.0 - alto / 2.0;
-    c.px(ex - PX, cy - PX, 36.0 + 2.0 * PX, PX, tinta);
-    c.px(ex, cy, 36.0, alto, Color::new(0.97, 0.95, 0.9, 1.0));
-    c.px(ex, cy + alto, 36.0, PX, tono(tinta, 1.1));
-    let iris = hsv(f.matiz + 0.05, 0.6, 0.75, 1.0);
-    let ih = alto.min(18.0);
-    c.px(ex + 9.0, cy + (alto - ih) / 2.0, 18.0, ih, iris);
-    c.px(ex + 15.0, cy + (alto - 6.0) / 2.0, 6.0, 6.0, Color::new(0.06, 0.02, 0.08, 1.0));
-    if o > 0.6 {
-        c.px(ex + 10.0, cy + (alto - ih) / 2.0, PX, PX, Color::WHITE);
-        // Destello de cuatro puntas.
-        let pulso = 0.6 + 0.4 * (f.t * 7.0).sin();
-        let largo = 44.0 * o * pulso;
-        let col = Color::new(1.0, 0.95, 0.75, 0.9 * o);
-        let cc = Vec2::new(ex + 18.0, cy + alto / 2.0);
-        c.v.push(rect_rot(cc, largo * 2.0, 4.0, 0.0, con_alfa(col, c.a)));
-        c.v.push(rect_rot(cc, 4.0, largo * 2.0, 0.0, con_alfa(col, c.a)));
-        c.v.push(rect_rot(cc, largo * 1.1, 3.0, PI / 4.0, con_alfa(col, c.a * 0.7)));
-        c.v.push(rect_rot(cc, largo * 1.1, 3.0, -PI / 4.0, con_alfa(col, c.a * 0.7)));
+    // Abre los ojos.
+    if t > 0.91 {
+        let ojo = cabeza + Vec2::new(rc * 0.45, -rc * 0.2);
+        punto(v, ojo.x, ojo.y, Color::WHITE);
+        punto(v, ojo.x + 1.0, ojo.y, Color::WHITE);
     }
 }
 
@@ -1244,7 +1112,7 @@ fn geometria_creditos(
     marco: graphics::Rect,
 ) -> (Vec<Forma>, Vec<Forma>) {
     // Fase "de noche" con el matiz del recuerdo actual.
-    let f = Fase { t: tiempo, sueno: 1.0, alba: 0.0, cuarto: 0.0, luz: 0.0, ojo: 0.0, matiz };
+    let f = Fase { t: tiempo, sueno: 1.0, alba: 0.0, matiz };
     let mut v: Vec<Forma> = Vec::with_capacity(5000);
 
     fondo_base(&mut v, &f, w, h);

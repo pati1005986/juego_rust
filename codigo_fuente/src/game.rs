@@ -373,6 +373,7 @@ impl Combo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EstadoJuego {
+    AdvertenciaFotosensibilidad,
     Menu,
     Ajustes,
     IntroInfinito,
@@ -508,7 +509,7 @@ impl Juego {
             .collect();
 
         Ok(Self {
-            estado: EstadoJuego::Menu,
+            estado: EstadoJuego::AdvertenciaFotosensibilidad,
             estado_antes_ajustes: EstadoJuego::Menu,
             ajustes,
             recursos,
@@ -591,6 +592,9 @@ impl Juego {
         self.animacion_caleidoscopio = None;
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
+        if self.eventos.flashback_especial_actual(self.reloj_ms).is_some() {
+            self.sonidos_pendientes.push(Sonido::Flashback);
+        }
         self.guardar_nivel_historia(self.nivel);
     }
 
@@ -622,6 +626,9 @@ impl Juego {
     // ------------------------------------------------------------------
 
     fn paso_fisica(&mut self) {
+        if self.estado == EstadoJuego::AdvertenciaFotosensibilidad {
+            return;
+        }
         self.reloj_ms += MS_POR_PASO;
         self.decaer_efectos();
         if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
@@ -630,8 +637,12 @@ impl Juego {
         if self.estado == EstadoJuego::Jugando {
             self.gracia_enemigos = (self.gracia_enemigos - DT).max(0.0);
         }
+        let habia_flashback = self.eventos.flashback_actual(self.reloj_ms).is_some();
         self.eventos
             .actualizar(self.reloj_ms, self.estado == EstadoJuego::Jugando);
+        if !habia_flashback && self.eventos.flashback_actual(self.reloj_ms).is_some() {
+            self.sonidos_pendientes.push(Sonido::Flashback);
+        }
 
         match self.estado {
             EstadoJuego::IntroInfinito => {
@@ -895,6 +906,7 @@ impl Juego {
             self.nivel_continuar = 1;
             self.guardar_progreso();
             self.eventos.iniciar_final_juego(self.reloj_ms);
+            self.sonidos_pendientes.push(Sonido::Victoria);
             return;
         }
 
@@ -921,6 +933,9 @@ impl Juego {
         self.estado = EstadoJuego::Transicion;
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, self.modo_infinito);
+        if self.eventos.flashback_especial_actual(self.reloj_ms).is_some() {
+            self.sonidos_pendientes.push(Sonido::Flashback);
+        }
         self.guardar_nivel_historia(self.nivel);
     }
 
@@ -1289,14 +1304,14 @@ impl Juego {
 
         if nivel == 20 {
             let intensidad = (1.0 - edad / duracion).clamp(0.0, 1.0);
-            let alfa_flash = 0.82 * intensidad * (0.5 + 0.5 * (tiempo * 34.0).sin());
+            let alfa_flash = 0.35 * intensidad * (0.5 + 0.5 * (tiempo * 2.0).sin());
             let mut efectos = MeshBuilder::new();
             efectos.rectangle(
                 DrawMode::fill(),
                 graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32),
                 Color::new(1.0, 1.0, 1.0, alfa_flash),
             )?;
-            let fotograma = (tiempo * 60.0) as u32;
+            let fotograma = (tiempo * 2.0) as u32;
             for i in 0..22_u32 {
                 let semilla = fotograma
                     .wrapping_mul(747_796_405)
@@ -1308,7 +1323,7 @@ impl Juego {
                 efectos.rectangle(
                     DrawMode::fill(),
                     graphics::Rect::new(x, y, ancho, alto),
-                    Color::new(0.96, 0.96, 0.96, 0.31),
+                    Color::new(0.96, 0.96, 0.96, 0.12),
                 )?;
             }
             lienzo.draw(&Mesh::from_data(ctx, efectos.build()), DrawParam::new());
@@ -1462,6 +1477,52 @@ impl Juego {
         Ok(())
     }
 
+    fn dibujar_advertencia_fotosensibilidad(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+    ) -> GameResult {
+        let mut malla = MeshBuilder::new();
+        let panel = graphics::Rect::new(75.0, 115.0, 650.0, 370.0);
+        crate::ajustes::agregar_panel_pixel(
+            &mut malla,
+            panel,
+            Color::from_rgb(22, 18, 30),
+            Color::from_rgb(255, 215, 120),
+        )?;
+        lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
+
+        self.texto_centrado(
+            lienzo,
+            "ADVERTENCIA DE FOTOSENSIBILIDAD",
+            28.0,
+            170.0,
+            Color::from_rgb(255, 225, 150),
+        );
+        self.texto_centrado(
+            lienzo,
+            "Este juego contiene destellos y patrones visuales.",
+            20.0,
+            250.0,
+            Color::WHITE,
+        );
+        self.texto_centrado(
+            lienzo,
+            "Pueden afectar a personas con epilepsia fotosensible.",
+            20.0,
+            282.0,
+            Color::WHITE,
+        );
+        self.texto_centrado(
+            lienzo,
+            "Pulsa ENTER para continuar  ·  ESC para salir",
+            18.0,
+            375.0,
+            Color::from_rgb(190, 185, 200),
+        );
+        Ok(())
+    }
+
     fn dibujar_menu(&self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
         let imagen = if self.progreso.juego_completado {
             self.recursos.fondo_menu_victoria.as_ref().or(self.recursos.fondo_menu.as_ref())
@@ -1576,6 +1637,9 @@ impl EventHandler<GameError> for Juego {
         escena.set_screen_coordinates(coordenadas_logicas);
 
         match self.estado {
+            EstadoJuego::AdvertenciaFotosensibilidad => {
+                self.dibujar_advertencia_fotosensibilidad(ctx, &mut escena)?
+            }
             EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena)?,
             EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut escena, &self.recursos)?,
             EstadoJuego::IntroInfinito => {
@@ -1695,6 +1759,13 @@ impl EventHandler<GameError> for Juego {
         }
 
         match self.estado {
+            EstadoJuego::AdvertenciaFotosensibilidad if !repetido => match tecla {
+                KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                    self.estado = EstadoJuego::Menu;
+                }
+                KeyCode::Escape => ctx.request_quit(),
+                _ => {}
+            },
             EstadoJuego::Menu if !repetido => self.tecla_menu(ctx, tecla),
             EstadoJuego::Ajustes if !repetido => self.tecla_ajustes(ctx, tecla)?,
             EstadoJuego::Pausa if !repetido => self.tecla_pausa(ctx, tecla),
@@ -1738,7 +1809,12 @@ impl EventHandler<GameError> for Juego {
     }
 
     fn quit_event(&mut self, ctx: &mut Context) -> GameResult<bool> {
-        if !self.modo_infinito && self.estado != EstadoJuego::Menu {
+        if !self.modo_infinito
+            && !matches!(
+                self.estado,
+                EstadoJuego::Menu | EstadoJuego::AdvertenciaFotosensibilidad
+            )
+        {
             let nivel = if matches!(self.estado, EstadoJuego::GameOver | EstadoJuego::Victoria) { 1 } else { self.nivel };
             self.progreso.nivel_guardado = nivel;
         }
