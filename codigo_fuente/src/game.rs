@@ -421,8 +421,6 @@ struct TransicionNivel {
     escena_anterior: EscenaAnterior,
 }
 
-const DURACION_PAUSA_CINEMATICA: f32 = 1.0;
-
 pub struct Juego {
     estado: EstadoJuego,
     estado_antes_ajustes: EstadoJuego,
@@ -453,7 +451,6 @@ pub struct Juego {
     gracia_enemigos: f32,
     cartel_nivel: i32,
     transicion_nivel: Option<TransicionNivel>,
-    pausa_cinematica: f32,
     eventos: EventosVisuales,
     animacion_caleidoscopio: Option<AnimacionCaleidoscopio>,
     animacion_intro: Option<crate::intro::IntroInfinito>,
@@ -536,7 +533,6 @@ impl Juego {
             gracia_enemigos: 0.0,
             cartel_nivel: 0,
             transicion_nivel: None,
-            pausa_cinematica: 0.0,
             eventos: EventosVisuales::default(),
             animacion_caleidoscopio: None,
             animacion_intro: None,
@@ -572,7 +568,6 @@ impl Juego {
         self.nivel = nivel.max(1);
         self.modo_infinito = modo_infinito;
         self.transicion_nivel = None;
-        self.pausa_cinematica = 0.0;
         self.puntaje = 0;
         self.combo.reiniciar();
         let generado = generar_nivel(&mut self.rng, self.nivel, modo_infinito);
@@ -589,9 +584,6 @@ impl Juego {
         } else {
             None
         };
-        if self.animacion_intro.is_some() {
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
-        }
         self.estado = if self.animacion_intro.is_some() {
             EstadoJuego::IntroInfinito
         } else {
@@ -602,7 +594,6 @@ impl Juego {
             .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
         if self.eventos.flashback_especial_actual(self.reloj_ms).is_some() {
             self.sonidos_pendientes.push(Sonido::Flashback);
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
         }
         self.guardar_nivel_historia(self.nivel);
     }
@@ -639,7 +630,6 @@ impl Juego {
             return;
         }
         self.reloj_ms += MS_POR_PASO;
-        self.pausa_cinematica = (self.pausa_cinematica - DT).max(0.0);
         self.decaer_efectos();
         if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
             self.cartel_nivel -= 1;
@@ -654,31 +644,27 @@ impl Juego {
             .actualizar(self.reloj_ms, self.estado == EstadoJuego::Jugando);
         if !habia_flashback && self.eventos.flashback_actual(self.reloj_ms).is_some() {
             self.sonidos_pendientes.push(Sonido::Flashback);
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
         }
         if !habia_flashback_especial
             && self.eventos.flashback_especial_actual(self.reloj_ms).is_some()
         {
             self.sonidos_pendientes.push(Sonido::Flashback);
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
         }
 
         match self.estado {
             EstadoJuego::IntroInfinito => {
-                if self.pausa_cinematica <= 0.0 {
-                    if let Some(intro) = &mut self.animacion_intro {
-                        intro.actualizar(DT);
-                        if intro.terminada() {
-                            self.animacion_intro = None;
-                            self.estado = EstadoJuego::Jugando;
-                        }
-                    } else {
+                if let Some(intro) = &mut self.animacion_intro {
+                    intro.actualizar(DT);
+                    if intro.terminada() {
+                        self.animacion_intro = None;
                         self.estado = EstadoJuego::Jugando;
                     }
+                } else {
+                    self.estado = EstadoJuego::Jugando;
                 }
             }
             EstadoJuego::Jugando => {
-                if self.pausa_cinematica <= 0.0 {
+                if !self.eventos.texto_en_curso(self.reloj_ms) {
                     self.actualizar_jugando();
                     if self.estado == EstadoJuego::Jugando {
                         for plataforma in &mut self.plataformas {
@@ -742,7 +728,10 @@ impl Juego {
 
     fn actualizar_jugando(&mut self) {
         let ahora = self.reloj_ms;
-        let protegido = self.gracia_enemigos > 0.0 || self.eventos.animacion_en_curso(ahora);
+        if self.eventos.texto_en_curso(ahora) {
+            return;
+        }
+        let protegido = self.gracia_enemigos > 0.0 || self.eventos.texto_en_curso(ahora);
         let en_aire_antes = !self.jugador.en_suelo;
         let dash_activo = self.jugador.dash_restante > 0;
 
@@ -864,7 +853,6 @@ impl Juego {
         }
         self.intensidad_shake = 9.0;
         self.combo.reiniciar();
-        self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
         self.estado = EstadoJuego::GameOver;
         self.sonidos_pendientes.push(Sonido::GameOver);
         self.eventos.iniciar_game_over(self.nivel, self.reloj_ms, self.modo_infinito);
@@ -881,9 +869,6 @@ impl Juego {
     }
 
     fn actualizar_game_over(&mut self) {
-        if self.pausa_cinematica > 0.0 {
-            return;
-        }
         if let Some(animacion) = &mut self.animacion_caleidoscopio {
             if !animacion.terminada() {
                 animacion.actualizar(DT);
@@ -928,7 +913,6 @@ impl Juego {
         if !self.modo_infinito && self.nivel >= NIVEL_FINAL {
             self.nivel = NIVEL_FINAL;
             self.estado = EstadoJuego::Victoria;
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
             self.progreso.juego_completado = true;
             self.progreso.nivel_guardado = 1;
             self.nivel_continuar = 1;
@@ -963,7 +947,6 @@ impl Juego {
             .entrar_nivel(self.nivel, self.reloj_ms, self.modo_infinito);
         if self.eventos.flashback_especial_actual(self.reloj_ms).is_some() {
             self.sonidos_pendientes.push(Sonido::Flashback);
-            self.pausa_cinematica = DURACION_PAUSA_CINEMATICA;
         }
         self.guardar_nivel_historia(self.nivel);
     }

@@ -97,9 +97,8 @@ impl EventosVisuales {
         Some((nivel, texto, inicio))
     }
 
-    pub fn animacion_en_curso(&self, ahora_ms: f64) -> bool {
-        self.flashback_actual(ahora_ms).is_some()
-            || self.flashback_especial_actual(ahora_ms).is_some()
+    pub fn texto_en_curso(&self, ahora_ms: f64) -> bool {
+        self.flashback_especial_actual(ahora_ms).is_some()
     }
 
     pub fn mostrar_caleidoscopio_game_over(&self) -> bool {
@@ -180,8 +179,8 @@ mod tests {
 
         assert_eq!(eventos.flashback_especial_actual(3999.0), Some((10, "Es raro, no?", 1000.0)));
         assert_eq!(eventos.flashback_especial_actual(4000.0), None);
-        assert!(eventos.animacion_en_curso(3999.0));
-        assert!(!eventos.animacion_en_curso(4000.0));
+        assert!(eventos.texto_en_curso(3999.0));
+        assert!(!eventos.texto_en_curso(4000.0));
     }
 
     #[test]
@@ -206,9 +205,7 @@ mod tests {
         let mut eventos = EventosVisuales::default();
         eventos.actualizar(5000.0, true);
 
-        assert!(eventos.animacion_en_curso(5000.0));
-        assert!(eventos.animacion_en_curso(6399.0));
-        assert!(!eventos.animacion_en_curso(6400.0));
+        assert!(!eventos.texto_en_curso(5000.0));
     }
 
     #[test]
@@ -219,7 +216,7 @@ mod tests {
 
         assert_eq!(eventos.flashback_especial_actual(1000.0), None);
         assert_eq!(eventos.flashback_actual(5000.0), None);
-        assert!(!eventos.animacion_en_curso(5000.0));
+        assert!(!eventos.texto_en_curso(5000.0));
     }
 
     #[test]

@@ -66,8 +66,6 @@ pub fn dibujar(
     particulas: &[ParticulaAbstracta],
 ) -> GameResult {
     if infinito {
-        // Igual que dibujar_fondo_infinito: etapa fija, matiz fijo y tiempo acelerado;
-        // las estelas usan el tiempo sin acelerar.
         dibujar_psicodelico(
             malla,
             tiempo * VELOCIDAD_FONDO_INFINITO,

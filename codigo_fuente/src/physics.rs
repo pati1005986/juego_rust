@@ -510,13 +510,54 @@ impl Plataforma {
             graphics::Rect::new(x + 4.0, y + alto_v, ancho_v - 8.0, 4.0),
             Color::new(0.0, 0.0, 0.0, 0.25),
         )?;
-        // Cuerpo con contorno, cara inferior en sombra y franja de luz arriba.
+        // Cuerpo redondeado estilo caricatura: esquinas suaves y contorno fino.
+        let radio = (alto_v * 0.24).clamp(5.0, 9.0);
+        let grosor = 2.0;
+
         malla.rectangle(
             DrawMode::fill(),
-            graphics::Rect::new(x - 2.0, y - 2.0, ancho_v + 4.0, alto_v + 4.0),
+            graphics::Rect::new(x - grosor + radio, y - grosor,
+                (ancho_v + grosor * 2.0 - radio * 2.0).max(1.0),
+                alto_v + grosor * 2.0),
             contorno,
         )?;
-        malla.rectangle(DrawMode::fill(), graphics::Rect::new(x, y, ancho_v, alto_v), base)?;
+        malla.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(x - grosor, y - grosor + radio,
+                ancho_v + grosor * 2.0,
+                (alto_v + grosor * 2.0 - radio * 2.0).max(1.0)),
+            contorno,
+        )?;
+        for (cx, cy) in [
+            (x - grosor + radio, y - grosor + radio),
+            (x + ancho_v + grosor - radio, y - grosor + radio),
+            (x - grosor + radio, y + alto_v + grosor - radio),
+            (x + ancho_v + grosor - radio, y + alto_v + grosor - radio),
+        ] {
+            malla.circle(DrawMode::fill(), Vec2::new(cx, cy), radio, 12.0, contorno)?;
+        }
+
+        let radio_interno = (radio - grosor).max(3.0);
+        malla.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(x + radio_interno, y,
+                (ancho_v - radio_interno * 2.0).max(1.0), alto_v),
+            base,
+        )?;
+        malla.rectangle(
+            DrawMode::fill(),
+            graphics::Rect::new(x, y + radio_interno,
+                ancho_v, (alto_v - radio_interno * 2.0).max(1.0)),
+            base,
+        )?;
+        for (cx, cy) in [
+            (x + radio_interno, y + radio_interno),
+            (x + ancho_v - radio_interno, y + radio_interno),
+            (x + radio_interno, y + alto_v - radio_interno),
+            (x + ancho_v - radio_interno, y + alto_v - radio_interno),
+        ] {
+            malla.circle(DrawMode::fill(), Vec2::new(cx, cy), radio_interno, 12.0, base)?;
+        }
         malla.rectangle(
             DrawMode::fill(),
             graphics::Rect::new(x, y + alto_v * 0.62, ancho_v, alto_v * 0.38),
