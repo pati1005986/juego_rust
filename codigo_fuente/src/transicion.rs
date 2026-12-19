@@ -1544,7 +1544,7 @@ pub fn sintetizar_sonido(frecuencia_muestreo: u32, tristeza: f32, euforia: f32) 
         onda *= 1.0 - 0.10 * euforia * (0.5 + 0.5 * (TAU * 18.0 * tiempo).sin());
         filtrada += suavizado * (onda - filtrada);
         let muestra = (32767.0 * volumen_max * envolvente * filtrada).round();
-        muestras.push(muestra.max(-32767.0).min(32767.0) as i16);
+        muestras.push(muestra.clamp(-32767.0, 32767.0) as i16);
     }
     muestras
 }

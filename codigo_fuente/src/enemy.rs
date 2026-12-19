@@ -534,7 +534,7 @@ impl EntidadGris {
             }
         } else if self.en_suelo {
             // Se evalúa cada pocos cuadros: ensayar saltos no es gratis.
-            if self.temporizador_salto <= 0 && self.reloj % 4 == 0 {
+            if self.temporizador_salto <= 0 && self.reloj.is_multiple_of(4) {
                 let plan = match (self.estado, destino) {
                     (Persecucion, Some(meta)) => self.salto_hacia(plataformas, meta),
                     (Patrulla, _) => self.salto_de_patrulla(plataformas),

@@ -1805,9 +1805,7 @@ impl EventHandler<GameError> for Juego {
                 let creditos_listos = self
                     .eventos
                     .tiempo_final_juego(self.reloj_ms)
-                    .map_or(false, |tiempo| {
-                        tiempo >= crate::final_juego::DURACION_ANIMACION_S
-                    });
+                    .is_some_and(|tiempo| tiempo >= crate::final_juego::DURACION_ANIMACION_S);
                 if creditos_listos
                     && matches!(tecla, KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::Escape)
                 {

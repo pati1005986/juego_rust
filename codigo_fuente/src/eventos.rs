@@ -57,7 +57,7 @@ impl EventosVisuales {
 
         if self
             .flashback_recurrente
-            .map_or(false, |(_, fin)| ahora_ms >= fin)
+            .is_some_and(|(_, fin)| ahora_ms >= fin)
         {
             self.flashback_recurrente = None;
             self.proximo_flashback_ms =
