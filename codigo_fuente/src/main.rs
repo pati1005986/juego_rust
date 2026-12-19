@@ -52,28 +52,50 @@ fn leer_argumentos() -> Argumentos {
 
 /// `assets/` junto al `Cargo.toml` al usar `cargo run`; si no, junto al
 /// ejecutable (para distribuir el binario con su carpeta de recursos).
-fn directorio_recursos() -> PathBuf {
+fn directorios_recursos() -> Vec<PathBuf> {
+    let mut rutas = Vec::new();
+    let mut agregar = |ruta: PathBuf| {
+        if ruta.is_dir() && !rutas.contains(&ruta) {
+            rutas.push(ruta);
+        }
+    };
+
+    // Cargo.run, el ejecutable junto a su carpeta assets y el directorio
+    // actual cubren las formas habituales de abrir o distribuir el juego.
     if let Ok(manifiesto) = env::var("CARGO_MANIFEST_DIR") {
-        return PathBuf::from(manifiesto).join("assets");
+        agregar(PathBuf::from(manifiesto).join("assets"));
     }
-    env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("assets")))
-        .unwrap_or_else(|| PathBuf::from("assets"))
+    if let Ok(exe) = env::current_exe() {
+        if let Some(padre) = exe.parent() {
+            agregar(padre.join("assets"));
+        }
+    }
+    if let Ok(actual) = env::current_dir() {
+        agregar(actual.join("assets"));
+    }
+
+    rutas
 }
 
 fn main() -> GameResult {
     let argumentos = leer_argumentos();
 
-    let (mut ctx, bucle_eventos) = ContextBuilder::new("mr_pati", "mr_pati")
+    let rutas_recursos = directorios_recursos();
+    if rutas_recursos.is_empty() {
+        eprintln!("[inicio] no se encontró la carpeta assets junto al ejecutable");
+    }
+
+    let mut constructor = ContextBuilder::new("mr_pati", "mr_pati")
         .window_setup(WindowSetup::default().title("Mr. Pati").vsync(true))
         .window_mode(
             WindowMode::default()
                 .dimensions(game::ANCHO as f32, game::ALTO as f32)
                 .resizable(true),
-        )
-        .add_resource_path(directorio_recursos())
-        .build()?;
+        );
+    for ruta in rutas_recursos {
+        constructor = constructor.add_resource_path(ruta);
+    }
+    let (mut ctx, bucle_eventos) = constructor.build()?;
 
     let juego = game::Juego::nuevo(&mut ctx, argumentos.nivel, argumentos.semilla)?;
     event::run(ctx, bucle_eventos, juego)
