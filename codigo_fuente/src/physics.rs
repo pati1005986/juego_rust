@@ -312,6 +312,26 @@ pub struct Plataforma {
     particulas: Vec<ParticulaImpacto>,
 }
 
+#[inline]
+fn semilla_granulada(x: i32, y: i32, columna: i32, fila: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(73856093);
+    h ^= (y as u32).wrapping_mul(19349663);
+    h ^= (columna as u32).wrapping_mul(83492791);
+    h ^= (fila as u32).wrapping_mul(29943829);
+    h ^= h >> 16;
+    h = h.wrapping_mul(2246822519);
+    h ^= h >> 13;
+    h
+}
+
+#[inline]
+fn aleatorio_granulado(semilla: u32) -> f32 {
+    let h = semilla
+        .wrapping_mul(3266489917)
+        .wrapping_add(1013904223);
+    (h >> 8) as f32 / 16_777_216.0
+}
+
 impl Plataforma {
     pub const TIEMPO_AVISO_TRAMPA: f32 = 0.65;
     const GRAVEDAD_PARTICULAS: f32 = 260.0;
@@ -558,10 +578,17 @@ impl Plataforma {
         ] {
             malla.circle(DrawMode::fill(), Vec2::new(cx, cy), radio_interno, 12.0, base)?;
         }
-        malla.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(x, y + alto_v * 0.62, ancho_v, alto_v * 0.38),
+        self.dibujar_textura_granulada(
+            malla,
+            x,
+            y,
+            ancho_v,
+            alto_v,
+            radio_interno,
+            base,
             sombra,
+            acento,
+            gris,
         )?;
         malla.rectangle(
             DrawMode::fill(),
@@ -591,6 +618,120 @@ impl Plataforma {
                 con_alfa(desaturar(p.color, gris), factor),
             )?;
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dibujar_textura_granulada(
+        &self,
+        malla: &mut MeshBuilder,
+        x: f32,
+        y: f32,
+        ancho: f32,
+        alto: f32,
+        radio: f32,
+        base: Color,
+        sombra: Color,
+        acento: Color,
+        gris: f32,
+    ) -> GameResult {
+        let negro = desaturar(Color::new(0.025, 0.018, 0.035, 1.0), gris);
+        let izquierda = x + radio * 0.35;
+        let derecha = x + ancho - radio * 0.35;
+        let arriba = y + 3.0;
+        let abajo = y + alto - 3.0;
+
+        // Bandas finas dan un degradado vertical continuo. La textura usa una
+        // semilla estable por posición, por lo que no parpadea al mover el nivel.
+        let mut fila = 0;
+        let mut py = arriba;
+        while py < abajo {
+            let t = ((py - y) / alto.max(1.0)).clamp(0.0, 1.0);
+            let semilla = semilla_granulada(
+                self.rect.x,
+                self.rect.y,
+                0,
+                fila,
+            );
+            let variacion = aleatorio_granulado(semilla);
+            let profundidad = (t * 0.58 + variacion * 0.12).clamp(0.04, 0.72);
+            let mut tono_banda = mezclar(base, negro, profundidad);
+            if variacion > 0.76 {
+                tono_banda = mezclar(tono_banda, acento, 0.12 + variacion * 0.16);
+            }
+            let alto_banda = ((abajo - py).min(3.0)).max(1.0);
+            malla.rectangle(
+                DrawMode::fill(),
+                graphics::Rect::new(izquierda, py, (derecha - izquierda).max(1.0), alto_banda),
+                con_alfa(desaturar(tono_banda, gris), 0.92),
+            )?;
+            py += 3.0;
+            fila += 1;
+        }
+
+        // Granos irregulares y vetas cortas dentro del cuerpo redondeado.
+        let semilla_base = semilla_granulada(self.rect.x, self.rect.y, 31, 17);
+        let mut cy = y + 5.0;
+        let mut fila = 0;
+        while cy < y + alto - 4.0 {
+            let mut cx = x + 6.0;
+            let mut columna = 0;
+            while cx < x + ancho - 5.0 {
+                let semilla = semilla_base
+                    ^ semilla_granulada(
+                        self.rect.x,
+                        self.rect.y,
+                        columna,
+                        fila,
+                    );
+                let n1 = aleatorio_granulado(semilla);
+                let n2 = aleatorio_granulado(semilla.rotate_left(7));
+                let n3 = aleatorio_granulado(semilla.rotate_left(13));
+
+                if n1 > 0.48 {
+                    let px = cx + n2 * 3.0;
+                    let py = cy + n3 * 2.5;
+                    let esquinas = [
+                        (x + radio, y + radio),
+                        (x + ancho - radio, y + radio),
+                        (x + radio, y + alto - radio),
+                        (x + ancho - radio, y + alto - radio),
+                    ];
+                    let mut fuera = false;
+                    for (centro_x, centro_y) in esquinas {
+                        let cerca_horizontal = (px - centro_x).abs() < radio;
+                        let cerca_vertical = (py - centro_y).abs() < radio;
+                        if cerca_horizontal
+                            && cerca_vertical
+                            && ((px - centro_x).powi(2) + (py - centro_y).powi(2)).sqrt()
+                                > radio
+                        {
+                            fuera = true;
+                        }
+                    }
+                    let dentro_esquina = !fuera;
+                    if dentro_esquina {
+                        let t = ((py - y) / alto.max(1.0)).clamp(0.0, 1.0);
+                        let profundidad = (0.24 + t * 0.48 + n2 * 0.18).clamp(0.12, 0.82);
+                        let mut color_grano = mezclar(sombra, negro, profundidad);
+                        if n3 > 0.72 {
+                            color_grano = mezclar(acento, negro, 0.42 + n1 * 0.28);
+                        }
+                        let tam = if n2 > 0.82 { 2.6 } else { 1.2 };
+                        malla.rectangle(
+                            DrawMode::fill(),
+                            graphics::Rect::new(px, py, tam, if n3 > 0.66 { 2.0 } else { 1.0 }),
+                            con_alfa(desaturar(color_grano, gris), 0.48 + n1 * 0.42),
+                        )?;
+                    }
+                }
+                cx += 6.0;
+                columna += 1;
+            }
+            cy += 4.5;
+            fila += 1;
+        }
+
         Ok(())
     }
 

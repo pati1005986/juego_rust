@@ -17,7 +17,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 
 #[derive(Debug)]
 struct FotogramaGif {
@@ -47,7 +47,6 @@ pub mod rutas {
     pub const FUENTE_PRINCIPAL: &str = "/fonts/principal.ttf";
     pub const FONDO_MENU: &str = "/sprites/image.gif";
     pub const FONDO_MENU_VICTORIA: &str = "/sprites/image29.gif";
-    pub const MUSICA_BAILE: &str = "/audio/baile_morado.mp3";
     pub const PROGRESO: &str = "/progreso.txt";
 }
 
@@ -110,10 +109,13 @@ impl Recursos {
             eprintln!("[recursos] audio no disponible: el juego seguirá sin sonido");
         }
         let musica_baile = if audio_disponible {
-            match Source::new(ctx, rutas::MUSICA_BAILE) {
+            match Source::from_data(
+                ctx,
+                SoundData::from_bytes(include_bytes!("../assets/audio/baile_morado.mp3")),
+            ) {
                 Ok(fuente) => Some(fuente),
                 Err(error) => {
-                    eprintln!("[recursos] no se pudo cargar {}: {error}", rutas::MUSICA_BAILE);
+                    eprintln!("[recursos] no se pudo cargar la música integrada: {error}");
                     None
                 }
             }
@@ -205,18 +207,27 @@ fn cargar_fuente(ctx: &mut Context) -> Option<&'static str> {
 }
 
 fn cargar_gif(ctx: &mut Context, ruta: &str) -> Option<GifAnimado> {
-    let archivo = match ctx.fs.open(ruta) {
-        Ok(archivo) => archivo,
-        Err(error) => {
-            eprintln!("[recursos] no se pudo abrir GIF {ruta}: {error}");
-            return None;
+    let mut datos = match ctx.fs.open(ruta) {
+        Ok(mut archivo) => {
+            let mut bytes = Vec::new();
+            if archivo.read_to_end(&mut bytes).is_ok() {
+                Some(bytes)
+            } else {
+                None
+            }
         }
+        Err(_) => None,
     };
-    let decoder = match image::codecs::gif::GifDecoder::new(archivo) {
+    if datos.is_none() {
+        datos = gif_integrado(ruta).map(|bytes| bytes.to_vec());
+    }
+    let datos = datos?;
+    let decoder = match image::codecs::gif::GifDecoder::new(Cursor::new(datos)) {
         Ok(decoder) => decoder,
         Err(error) => {
-            eprintln!("[recursos] GIF inválido {ruta}: {error}");
-            return None;
+            eprintln!("[recursos] GIF externo inválido {ruta}: {error}; probando integrado");
+            let integrado = gif_integrado(ruta)?;
+            image::codecs::gif::GifDecoder::new(Cursor::new(integrado.to_vec())).ok()?
         }
     };
     let frames = match image::AnimationDecoder::into_frames(decoder).collect_frames() {
@@ -260,6 +271,39 @@ fn cargar_gif(ctx: &mut Context, ruta: &str) -> Option<GifAnimado> {
         fotogramas,
         duracion_total_ms: duracion_total_ms.max(1),
     })
+}
+
+fn gif_integrado(ruta: &str) -> Option<&'static [u8]> {
+    match ruta {
+        "/sprites/image.gif" => Some(include_bytes!("../assets/sprites/image.gif")),
+        "/sprites/image29.gif" => Some(include_bytes!("../assets/sprites/image29.gif")),
+        "/sprites/image1.gif" => Some(include_bytes!("../assets/sprites/image1.gif")),
+        "/sprites/image2.gif" => Some(include_bytes!("../assets/sprites/image2.gif")),
+        "/sprites/image3.gif" => Some(include_bytes!("../assets/sprites/image3.gif")),
+        "/sprites/image4.gif" => Some(include_bytes!("../assets/sprites/image4.gif")),
+        "/sprites/image5.gif" => Some(include_bytes!("../assets/sprites/image5.gif")),
+        "/sprites/image6.gif" => Some(include_bytes!("../assets/sprites/image6.gif")),
+        "/sprites/image7.gif" => Some(include_bytes!("../assets/sprites/image7.gif")),
+        "/sprites/image8.gif" => Some(include_bytes!("../assets/sprites/image8.gif")),
+        "/sprites/image9.gif" => Some(include_bytes!("../assets/sprites/image9.gif")),
+        "/sprites/image12.gif" => Some(include_bytes!("../assets/sprites/image12.gif")),
+        "/sprites/image13.gif" => Some(include_bytes!("../assets/sprites/image13.gif")),
+        "/sprites/image14.gif" => Some(include_bytes!("../assets/sprites/image14.gif")),
+        "/sprites/image15.gif" => Some(include_bytes!("../assets/sprites/image15.gif")),
+        "/sprites/image16.gif" => Some(include_bytes!("../assets/sprites/image16.gif")),
+        "/sprites/image18.gif" => Some(include_bytes!("../assets/sprites/image18.gif")),
+        "/sprites/image20.gif" => Some(include_bytes!("../assets/sprites/image20.gif")),
+        "/sprites/image21.gif" => Some(include_bytes!("../assets/sprites/image21.gif")),
+        "/sprites/image22.gif" => Some(include_bytes!("../assets/sprites/image22.gif")),
+        "/sprites/image23.gif" => Some(include_bytes!("../assets/sprites/image23.gif")),
+        "/sprites/image24.gif" => Some(include_bytes!("../assets/sprites/image24.gif")),
+        "/sprites/image25.gif" => Some(include_bytes!("../assets/sprites/image25.gif")),
+        "/sprites/image26.gif" => Some(include_bytes!("../assets/sprites/image26.gif")),
+        _ => {
+            eprintln!("[recursos] GIF no integrado: {ruta}");
+            None
+        }
+    }
 }
 
 fn indice_fotograma(
