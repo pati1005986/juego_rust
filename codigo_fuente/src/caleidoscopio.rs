@@ -1,106 +1,421 @@
-//! "Los ojos de las manos": animación de caleidoscopio para el game over del
-//! modo infinito.
+//! Caída al vacío psicodélico (pixel art), migrada de `vacio.py`: alternativa
+//! a la pantalla de Game Over del modo infinito.
 //!
-//! El personaje (el mismo humanoide pixel-art de `player.rs`) levanta las
-//! manos; en cada palma se abre un ojo. Con esos dos ojos se tapa la cara y
-//! entonces te mira desde donde estaban los suyos. Detrás hay un caleidoscopio
-//! de verdad (el fondo se recorta en una cuña y se repite con espejos) y el
-//! personaje se dibuja una sola vez, en primer plano, encima de él.
+//! El personaje (en su versión eufórica) es succionado por un túnel de
+//! espirales de colores que cambia de paleta al ritmo de un latido cada vez
+//! más rápido, mientras la pantalla tiembla, se rompe en tiras (glitch) y el
+//! mundo del juego se desvanece en un iris que se abre desde el personaje. Al
+//! final: onda de choque y cierre de iris en negro. Cuando termina,
+//! [`AnimacionCaleidoscopio::terminada`] pasa a `true`.
 //!
-//! Cómo funciona el caleidoscopio (sin shaders ni texturas):
+//! Cómo consigue el look pixel art (y sigue siendo barato):
 //!
-//! 1. Se construye el fondo como polígonos planos en coordenadas del lente
-//!    (origen en el centro): pétalos, ondas, cuentas y figuras flotantes.
-//! 2. Cada polígono se recorta (Sutherland-Hodgman) contra una cuña de
-//!    `TAU / n` radianes: la "ventana" del caleidoscopio.
-//! 3. Lo que queda dentro de la cuña se copia `n` veces, girando las cuñas
-//!    pares y reflejando las impares, de modo que las costuras encajan.
-//! 4. El personaje se añade encima, sin plegar.
-//! 5. Todo se vuelca en un único `MeshBuilder` (una sola malla por fotograma,
-//!    igual que `Jugador::dibujar`).
-//!
-//! Este archivo es independiente: solo usa `ggez`. No lee teclado, no toca
-//! audio ni el `StdRng` del juego; avanza con `actualizar(dt)`.
+//! * El túnel se pinta en un búfer diminuto (~256 px de ancho) y se amplía con
+//!   muestreo `nearest` por un factor entero: píxeles gordos y uniformes.
+//! * El túnel es un mapa de índices con tramado ordenado (dither de Bayer)
+//!   pintado con una paleta de bandas planas, con línea oscura entre bandas y
+//!   dos tonos por banda. Se anima rotando la paleta (palette cycling): el
+//!   mapa se calcula una sola vez por tamaño y por fotograma solo cambia el
+//!   desplazamiento de la paleta.
+//! * Cada 2 latidos se cambia de paleta (arcoíris, ácido, CGA, fuego,
+//!   vaporwave) y cada 4 se alterna entre dos túneles de giro opuesto.
+//! * El personaje es una malla de ggez (bloques de 4 px, como `player.rs`)
+//!   con rotación en pasos de 15°, escala en pasos y posición pegada a la
+//!   rejilla del fondo, contorno negro y estela de siluetas de colores.
+//! * Las transiciones (iris de entrada y de salida) son circulares y
+//!   "escalonadas", como en las consolas clásicas, en vez de fundidos.
 //!
 //! Uso típico:
 //!
 //! ```ignore
 //! // game.rs:  mod caleidoscopio;  (o `pub mod` en main.rs / lib.rs)
-//! let mut anim = AnimacionCaleidoscopio::nueva(rng.gen(), jugador.color);
+//! let mut anim = AnimacionCaleidoscopio::nueva(rng.gen(), jugador.color)
+//!     .con_posicion(pos_jugador_en_pantalla);      // opcional (con cámara, ya convertida)
 //! // cada paso de física (1/60 s):
 //! anim.actualizar(DT);
-//! // al dibujar:
+//! // al dibujar (el mundo del juego ya pintado debajo):
 //! anim.dibujar(ctx, lienzo, Vec2::new(ANCHO as f32 / 2.0, ALTO as f32 / 2.0))?;
 //! if anim.terminada() { /* volver al juego */ }
 //! ```
+//!
+//! Diferencias respecto a `vacio.py`:
+//!   * Sin captura de pantalla: el iris de entrada deja ver lo que el juego
+//!     haya dibujado ANTES de llamar a `dibujar` (pinta el mundo y luego esta
+//!     animación). Con `.con_captura(false)` el vórtice sale a pantalla
+//!     completa desde el primer fotograma.
+//!   * El silbido descendente (sonido) no está migrado: este archivo no toca
+//!     audio.
+//!   * El tamaño se deduce de `centro` (la pantalla mide `2 * centro`).
+//!
+//! Este archivo es independiente: solo usa `ggez`. No lee teclado ni toca el
+//! `StdRng` del juego; avanza con `actualizar(dt)`.
 
 use ggez::glam::Vec2;
-use ggez::graphics::{Canvas, Color, DrawParam, Mesh, MeshBuilder};
+use ggez::graphics::{Canvas, Color, DrawParam, Image, ImageFormat, Mesh, MeshBuilder, Sampler};
 use ggez::{Context, GameResult};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
+type Rgb = [u8; 3];
+
+// ---------------------------------------------------------------------------
+// Ajustes (todo afinable desde aquí)
+// ---------------------------------------------------------------------------
+
+/// Segundos que tarda en tragárselo el vacío.
+pub const DURACION_CAIDA: f32 = 2.8;
+/// Segundos de onda de choque + cierre de iris.
+pub const DURACION_FINAL: f32 = 0.7;
+/// Segundos que tarda el iris en abrirse y revelar el vórtice.
+pub const DURACION_ENTRADA: f32 = 0.5;
 /// Duración de una pasada completa de la animación, en segundos.
-pub const DURACION_S: f32 = 9.5;
+pub const DURACION_S: f32 = DURACION_CAIDA + DURACION_FINAL;
 
-/// Radio del lente (la parte circular visible) con la animación abierta.
-const RADIO_LENTE: f32 = 296.0;
-/// Aumento del personaje respecto a su tamaño en el juego.
-const ESCALA: f32 = 3.0;
-/// Tamaño de la rejilla pixel-art del personaje (igual que `player.rs`).
-const PX: f32 = 4.0;
-/// Segmentos con los que se aproxima cualquier círculo.
-const SEGMENTOS_CIRCULO: usize = 64;
-/// Desplazamientos de matiz respecto al color del personaje (análogos y complementarios).
-const ACENTOS: [f32; 5] = [0.0, 0.08, -0.08, 0.5, 0.58];
+const ANCHO_BAJO: f32 = 256.0; // resolución interna (más bajo = píxeles más gordos)
+const MARGEN: i32 = 4; // px extra por lado en el búfer interno (sacudida)
+const BRAZOS: f32 = 6.0; // brazos de la espiral principal
+const TORSION: f32 = 1.5; // cuánto se enrosca la espiral
+const NUM_CHISPAS: usize = 64; // chispas que se precipitan al centro
+const NUM_RAYAS: usize = 12; // rayas de velocidad oscuras que giran
+const NUM_ANILLOS: usize = 6; // anillos poligonales del túnel
+const HISTORIAL_ESTELA: usize = 7; // siluetas de la estela del personaje
+const LATIDO_INICIAL: f32 = 0.46; // s entre latidos al empezar...
+const LATIDO_FINAL: f32 = 0.26; // ...y al final de la caída (más rápido = más frenético)
+const REDUCIR_PARPADEO: bool = false; // true: sin flashes blancos y paleta más pausada
+
+const P_ACERCAR: f32 = 0.22; // fracción de la caída en que el personaje viaja al centro
+const PX: f32 = 4.0; // rejilla pixel-art del personaje (igual que `player.rs`)
+const NEON_N: usize = 14;
+const BLANCO: Rgb = [255, 255, 255];
+
+const BAYER: [[f32; 4]; 4] = [
+    [0.5 / 16.0, 8.5 / 16.0, 2.5 / 16.0, 10.5 / 16.0],
+    [12.5 / 16.0, 4.5 / 16.0, 14.5 / 16.0, 6.5 / 16.0],
+    [3.5 / 16.0, 11.5 / 16.0, 1.5 / 16.0, 9.5 / 16.0],
+    [15.5 / 16.0, 7.5 / 16.0, 13.5 / 16.0, 5.5 / 16.0],
+];
+const COLORES_VINETA: [Rgb; 3] = [[70, 0, 110], [26, 0, 58], [0, 0, 0]];
 
 // ---------------------------------------------------------------------------
-// Tipos básicos
+// Paletas: bandas planas, línea oscura entre bandas y dos tonos por banda
 // ---------------------------------------------------------------------------
 
-/// Polígono convexo plano con su color (coordenadas relativas al centro).
+struct Tema {
+    colores: &'static [Rgb],
+    separador: Rgb,
+}
+
+const TEMAS: [Tema; 5] = [
+    // arcoíris
+    Tema {
+        colores: &[[255, 40, 70], [255, 150, 0], [255, 235, 0], [70, 235, 70], [0, 225, 255], [50, 90, 255], [160, 60, 255], [255, 50, 200]],
+        separador: [24, 0, 48],
+    },
+    // ácido
+    Tema {
+        colores: &[[190, 255, 0], [255, 0, 140], [0, 255, 200], [255, 120, 0], [120, 0, 255], [255, 255, 120]],
+        separador: [0, 18, 30],
+    },
+    // CGA
+    Tema { colores: &[[85, 255, 255], [255, 85, 255], [255, 255, 255]], separador: [0, 0, 0] },
+    // fuego
+    Tema {
+        colores: &[[255, 0, 60], [255, 110, 0], [255, 200, 0], [255, 255, 160], [200, 0, 120], [110, 0, 160]],
+        separador: [30, 0, 20],
+    },
+    // vaporwave
+    Tema {
+        colores: &[[255, 113, 206], [1, 205, 254], [5, 255, 161], [185, 103, 255], [255, 251, 150]],
+        separador: [20, 0, 60],
+    },
+];
+
+/// 256 colores: dos vueltas por la lista de colores; cada banda lleva una
+/// línea oscura al principio y su mitad final sombreada.
+fn crear_paleta(colores: &[Rgb], separador: Rgb) -> Vec<Rgb> {
+    let n = colores.len() * 2;
+    let ancho = 256.0 / n as f32;
+    (0..256)
+        .map(|i| {
+            let banda = ((i as f32 / ancho) as usize).min(n - 1);
+            let pos = (i as f32 - banda as f32 * ancho) / ancho;
+            let base = colores[banda % colores.len()];
+            if pos < 0.12 {
+                separador
+            } else if pos < 0.62 {
+                base
+            } else {
+                [(base[0] as f32 * 0.72) as u8, (base[1] as f32 * 0.72) as u8, (base[2] as f32 * 0.72) as u8]
+            }
+        })
+        .collect()
+}
+
+fn hsv_rgb(h: f32, s: f32, v: f32) -> Rgb {
+    let c = hsv(h, s, v, 1.0);
+    [(c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8]
+}
+
+/// Colores vivos para chispas, anillos y estela.
+fn neon_tabla() -> [Rgb; NEON_N] {
+    let mut t = [BLANCO; NEON_N];
+    for (i, c) in t.iter_mut().take(12).enumerate() {
+        *c = hsv_rgb(i as f32 / 12.0, 0.9, 1.0);
+    }
+    t
+}
+
+// ---------------------------------------------------------------------------
+// Datos precalculados (una sola vez por tamaño)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Cache {
+    dim: (i32, i32),
+    /// Dos túneles de índices de paleta (0-255).
+    mapas: [Vec<u8>; 2],
+    /// Nivel de la viñeta por píxel (0 = transparente, 1..=3 = color).
+    vineta: Vec<u8>,
+    paletas: Vec<Vec<Rgb>>,
+}
+
+impl Cache {
+    fn nuevo(w: i32, h: i32) -> Self {
+        Self {
+            dim: (w, h),
+            mapas: [crear_mapa(w, h, 0), crear_mapa(w, h, 1)],
+            vineta: crear_vineta(w, h),
+            paletas: TEMAS.iter().map(|t| crear_paleta(t.colores, t.separador)).collect(),
+        }
+    }
+}
+
+/// Índices de paleta de un túnel en espiral con tramado de Bayer.
+///
+/// variante 0: espiral de `BRAZOS` brazos, giro a la derecha.
+/// variante 1: 4 brazos, giro contrario y más alabeada.
+fn crear_mapa(w: i32, h: i32, variante: usize) -> Vec<u8> {
+    let (brazos, torsion, alabeo, lobulos) = if variante == 0 { (BRAZOS, TORSION, 0.10, 3.0) } else { (4.0, -1.2, 0.17, 5.0) };
+    let (cx, cy) = ((w - 1) as f32 / 2.0, (h - 1) as f32 / 2.0);
+    let k_ang = brazos / TAU;
+    let mut datos = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let dy = y as f32 - cy;
+        let bayer = BAYER[(y & 3) as usize];
+        for x in 0..w {
+            let dx = x as f32 - cx;
+            let ang = dy.atan2(dx);
+            let lr = (dx.hypot(dy) + 1.0).ln();
+            let mut u = k_ang * ang + torsion * lr + alabeo * (lobulos * ang + 3.0 * lr).sin();
+            u += (bayer[(x & 3) as usize] - 0.5) * 0.03; // tramado: bordes de banda "a cuadros"
+            datos.push((u.rem_euclid(1.0) * 256.0) as u8);
+        }
+    }
+    datos
+}
+
+/// Pozo oscuro en el centro y bordes sombreados, con tramado de Bayer y solo
+/// 3 tonos (púrpura, oscuro, negro): nada de degradados suaves.
+fn crear_vineta(w: i32, h: i32) -> Vec<u8> {
+    let (cx, cy) = ((w - 1) as f32 / 2.0, (h - 1) as f32 / 2.0);
+    let rmax = cx.hypot(cy).max(1.0);
+    let mut v = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let dy = y as f32 - cy;
+        let bayer = BAYER[(y & 3) as usize];
+        for x in 0..w {
+            let d = (x as f32 - cx).hypot(dy) / rmax;
+            let pozo = (1.0 - d / 0.15).max(0.0);
+            let borde = ((d - 0.6) / 0.4).clamp(0.0, 1.0);
+            let borde = borde * borde * (3.0 - 2.0 * borde);
+            let densidad = (pozo + 0.30 * borde).min(1.0);
+            v.push(((densidad * 3.0 + bayer[(x & 3) as usize]) as u8).min(3));
+        }
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Búfer de baja resolución y primitivas
+// ---------------------------------------------------------------------------
+
+trait Pintable {
+    fn poner(&mut self, x: i32, y: i32, c: Rgb);
+}
+
+struct Buf {
+    w: i32,
+    h: i32,
+    px: Vec<Rgb>,
+}
+
+impl Buf {
+    fn nuevo(w: i32, h: i32) -> Self {
+        Self { w, h, px: vec![[0; 3]; (w * h).max(0) as usize] }
+    }
+}
+
+impl Pintable for Buf {
+    fn poner(&mut self, x: i32, y: i32, c: Rgb) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.px[(y * self.w + x) as usize] = c;
+        }
+    }
+}
+
+/// Línea de Bresenham con pincel cuadrado de `grosor` píxeles.
+fn linea<L: Pintable>(l: &mut L, a: (i32, i32), b: (i32, i32), grosor: i32, c: Rgb) {
+    let grosor = grosor.max(1);
+    let (x0, y0, x1, y1) = (a.0, a.1, b.0, b.1);
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    let ini = -(grosor - 1) / 2;
+    loop {
+        for oy in 0..grosor {
+            for ox in 0..grosor {
+                l.poner(x + ini + ox, y + ini + oy, c);
+            }
+        }
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+fn rect_lleno<L: Pintable>(l: &mut L, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
+    for j in 0..h.max(0) {
+        for i in 0..w.max(0) {
+            l.poner(x + i, y + j, c);
+        }
+    }
+}
+
+fn circulo_lleno<L: Pintable>(l: &mut L, cx: i32, cy: i32, r: i32, c: Rgb) {
+    for j in -r..=r {
+        for i in -r..=r {
+            if i * i + j * j <= r * r {
+                l.poner(cx + i, cy + j, c);
+            }
+        }
+    }
+}
+
+/// Anillo de `grosor` píxeles que acaba en el radio `r` (hacia dentro).
+fn circulo_anillo<L: Pintable>(l: &mut L, cx: i32, cy: i32, r: i32, grosor: i32, c: Rgb) {
+    let interior = (r - grosor).max(0);
+    for j in -r..=r {
+        for i in -r..=r {
+            let d2 = i * i + j * j;
+            if d2 <= r * r && (grosor >= r || d2 > interior * interior) {
+                l.poner(cx + i, cy + j, c);
+            }
+        }
+    }
+}
+
+fn poligono<L: Pintable>(l: &mut L, pts: &[(i32, i32)], grosor: i32, c: Rgb) {
+    for i in 0..pts.len() {
+        linea(l, pts[i], pts[(i + 1) % pts.len()], grosor, c);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tipos
+// ---------------------------------------------------------------------------
+
+/// Polígono convexo plano con su color (coordenadas en píxeles de pantalla).
 #[derive(Clone, Debug)]
 struct Forma {
     puntos: Vec<Vec2>,
     color: Color,
 }
 
-/// Todo lo que cambia con el tiempo, calculado de una vez desde `t`.
-#[derive(Clone, Copy, Debug)]
-struct Estado {
-    t: f32,
-    /// 0 = lente cerrado, 1 = abierto del todo.
-    abertura: f32,
-    /// Manos subiendo hasta los lados de la cabeza (0..1).
-    alzar: f32,
-    /// Manos tapando la cara (0..1).
-    cubrir: f32,
-    /// Miedo / histeria creciente (0..1).
-    tension: f32,
-    /// Copias del caleidoscopio (siempre par para que las costuras casen).
-    segmentos: usize,
-    /// Giro global del dibujo (radianes).
-    giro: f32,
-    /// Párpados de las manos cerrados (0..1).
-    ojos_cerrados: f32,
-    /// Fogonazo blanco en los cambios de fase (0..1).
-    destello: f32,
+/// Generador xorshift64*: suficiente para esparcir chispas y glitches.
+#[derive(Clone, Debug)]
+struct Azar(u64);
+
+impl Azar {
+    fn nuevo(semilla: u64) -> Self {
+        let mut e = semilla ^ 0x9E37_79B9_7F4A_7C15;
+        if e == 0 {
+            e = 0x1234_5678_9ABC_DEF1;
+        }
+        Self(e)
+    }
+    /// Uniforme en `[0, 1)`.
+    fn f(&mut self) -> f32 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        let v = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        ((v >> 40) as f32) / ((1u64 << 24) as f32)
+    }
+    fn rango(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+    fn entero(&mut self, n: usize) -> usize {
+        ((self.f() * n as f32) as usize).min(n.saturating_sub(1))
+    }
+    fn signo(&mut self) -> f32 {
+        if self.f() < 0.5 {
+            -1.0
+        } else {
+            1.0
+        }
+    }
 }
 
-/// Figura que orbita por el fondo del caleidoscopio.
+/// Chispa que se precipita al centro (radio en fracciones de `rmax`).
 #[derive(Clone, Copy, Debug)]
-struct Flotante {
-    radio: f32,
-    angulo: f32,
-    omega: f32,
-    amp_radio: f32,
-    fase: f32,
-    tam: f32,
-    tipo: u8,
-    matiz: f32,
-    saturacion: f32,
-    valor: f32,
-    alfa: f32,
+struct Chispa {
+    ang: f32,
+    r: f32,
+    color: usize,
+}
+
+/// Dónde está el personaje en un instante (sin efectos de latido).
+#[derive(Clone, Copy, Debug)]
+struct Pose {
+    x: f32,
+    y: f32,
+    escala: f32,
+    /// Grados.
+    giro: f32,
+    /// Progreso dentro de la órbita (0 mientras se acerca).
+    q: f32,
+}
+
+/// Tamaños derivados de la pantalla.
+#[derive(Clone, Copy, Debug)]
+struct Geo {
+    /// Factor de ampliación entero.
+    f: i32,
+    /// Búfer interno con margen.
+    ww: i32,
+    hh: i32,
+    /// Búfer interno sin margen.
+    w: i32,
+    h: i32,
+}
+
+fn geometria(ancho: f32, alto: f32) -> Geo {
+    let f = ((ancho / ANCHO_BAJO).round() as i32).max(1);
+    let w = (ancho / f as f32).ceil() as i32;
+    let h = (alto / f as f32).ceil() as i32;
+    Geo { f, w, h, ww: w + 2 * MARGEN, hh: h + 2 * MARGEN }
 }
 
 /// Animación completa. Se crea con [`AnimacionCaleidoscopio::nueva`].
@@ -109,58 +424,82 @@ pub struct AnimacionCaleidoscopio {
     color: Color,
     t: f32,
     bucle: bool,
-    flotantes: Vec<Flotante>,
+    duracion_caida: f32,
+    euforico: bool,
+    posicion: Option<Vec2>,
+    captura: bool,
     semilla: u32,
+    azar: Azar,
+    cuadro: u32,
+    fase: f32,
+    giro: f32,
+    anillos: f32,
+    ang_orbita: f32,
+    signo: f32,
+    tema: usize,
+    mapa: usize,
+    cuenta_latido: f32,
+    latidos: u32,
+    pulso: f32,
+    glitch: f32,
+    /// (fila en fracción de la altura, alto en píxeles, desplazamiento).
+    tiras: Vec<(f32, i32, i32)>,
+    destello_sprite: i32,
+    sacudida: (i32, i32),
+    chispas: Vec<Chispa>,
+    cache: RefCell<Option<Cache>>,
 }
 
 // ---------------------------------------------------------------------------
 // API pública
 // ---------------------------------------------------------------------------
 
-impl AnimacionCaleidoscopio {
-    /// `semilla` reparte las figuras del fondo (usa `rng.gen()` para variar
-    /// o un número fijo para que siempre salga igual). `color` es el del
-    /// personaje (`jugador.color`).
-    pub fn nueva(semilla: u64, color: Color) -> Self {
-        let mut estado = semilla ^ 0x9E37_79B9_7F4A_7C15;
-        if estado == 0 {
-            estado = 0x1234_5678_9ABC_DEF1;
-        }
-        let mut azar = move || {
-            // xorshift64*: suficiente para esparcir figuras.
-            estado ^= estado >> 12;
-            estado ^= estado << 25;
-            estado ^= estado >> 27;
-            let v = estado.wrapping_mul(0x2545_F491_4F6C_DD1D);
-            ((v >> 40) as f32) / ((1u64 << 24) as f32)
-        };
+/// Nombre original de la animación en `vacio.py`.
+pub type AnimacionVacio = AnimacionCaleidoscopio;
 
-        let mut flotantes = Vec::with_capacity(150);
-        for i in 0..150 {
-            let tipo = match i % 6 {
-                0 | 3 => 2, // ojos: el tema de la animación
-                1 => 0,
-                2 => 1,
-                4 => 3,
-                _ => 4,
-            };
-            let tam = if tipo == 2 { 16.0 + azar() * 16.0 } else { 10.0 + azar() * 26.0 };
-            let signo = if azar() < 0.5 { -1.0 } else { 1.0 };
-            flotantes.push(Flotante {
-                radio: 40.0 + azar().sqrt() * 270.0,
-                angulo: azar() * TAU,
-                omega: signo * (0.10 + azar() * 0.45),
-                amp_radio: 6.0 + azar() * 26.0,
-                fase: azar() * TAU,
-                tam,
-                tipo,
-                matiz: azar(),
-                saturacion: 0.6 + azar() * 0.4,
-                valor: 0.85 + azar() * 0.15,
-                alfa: 0.75 + azar() * 0.25,
-            });
+impl AnimacionCaleidoscopio {
+    /// `semilla` reparte paleta, chispas y sentido de giro (usa `rng.gen()`
+    /// para variar o un número fijo para que siempre salga igual). `color` es
+    /// el del personaje (`jugador.color`).
+    pub fn nueva(semilla: u64, color: Color) -> Self {
+        let mut azar = Azar::nuevo(semilla);
+        let chispas = (0..NUM_CHISPAS)
+            .map(|_| Chispa { ang: azar.rango(0.0, TAU), r: azar.rango(0.08, 1.2), color: azar.entero(NEON_N) })
+            .collect();
+        let fase = azar.rango(0.0, 256.0);
+        let giro = azar.rango(0.0, TAU);
+        let anillos = azar.f();
+        let ang_orbita = azar.rango(0.0, TAU);
+        let signo = azar.signo();
+        let tema = azar.entero(TEMAS.len());
+        Self {
+            color,
+            t: 0.0,
+            bucle: false,
+            duracion_caida: DURACION_CAIDA,
+            euforico: true,
+            posicion: None,
+            captura: true,
+            semilla: (semilla & 0xFFFF_FFFF) as u32,
+            azar,
+            cuadro: 0,
+            fase,
+            giro,
+            anillos,
+            ang_orbita,
+            signo,
+            tema,
+            mapa: 0,
+            cuenta_latido: 0.0, // el primer latido es inmediato
+            latidos: 0,
+            pulso: 0.0,
+            glitch: 0.0,
+            tiras: Vec::new(),
+            destello_sprite: 0,
+            sacudida: (0, 0),
+            chispas,
+            cache: RefCell::new(None),
         }
-        Self { color, t: 0.0, bucle: false, flotantes, semilla: (semilla & 0xFFFF_FFFF) as u32 }
     }
 
     /// Si es `true`, al terminar vuelve a empezar (útil para previsualizar).
@@ -169,17 +508,41 @@ impl AnimacionCaleidoscopio {
         self
     }
 
+    /// Centro del personaje EN COORDENADAS DE PANTALLA (si tu juego usa
+    /// cámara, pásalo ya convertido). Si se sale de la pantalla se acerca al
+    /// borde más cercano. Por defecto, el centro de la pantalla.
+    pub fn con_posicion(mut self, posicion: Vec2) -> Self {
+        self.posicion = Some(posicion);
+        self
+    }
+
+    /// `true` = cara del modo infinito (ojos locos, sonrisa). Es el valor por defecto.
+    pub fn con_euforico(mut self, euforico: bool) -> Self {
+        self.euforico = euforico;
+        self
+    }
+
+    /// `true` (por defecto) = el vórtice se abre con un iris desde el
+    /// personaje y deja ver lo que haya debajo. `false` = pantalla completa.
+    pub fn con_captura(mut self, captura: bool) -> Self {
+        self.captura = captura;
+        self
+    }
+
+    /// Segundos de caída (la animación completa dura `duracion + DURACION_FINAL`).
+    pub fn con_duracion(mut self, duracion: f32) -> Self {
+        self.duracion_caida = duracion.max(0.5);
+        self
+    }
+
     /// Vuelve al primer fotograma.
     pub fn reiniciar(&mut self) {
         self.t = 0.0;
-    }
-
-    /// Avanza `dt` segundos (por ejemplo `1.0 / 60.0` por paso de física).
-    pub fn actualizar(&mut self, dt: f32) {
-        self.t += dt.max(0.0);
-        if self.bucle && self.t >= DURACION_S {
-            self.t -= DURACION_S;
-        }
+        self.cuenta_latido = 0.0;
+        self.latidos = 0;
+        self.pulso = 0.0;
+        self.glitch = 0.0;
+        self.destello_sprite = 0;
     }
 
     /// Segundos transcurridos desde el inicio.
@@ -187,286 +550,468 @@ impl AnimacionCaleidoscopio {
         self.t
     }
 
+    /// Duración total en segundos.
+    pub fn duracion_total(&self) -> f32 {
+        self.duracion_caida + DURACION_FINAL
+    }
+
     /// De 0.0 a 1.0.
     pub fn progreso(&self) -> f32 {
-        (self.t / DURACION_S).clamp(0.0, 1.0)
+        (self.t / self.duracion_total()).clamp(0.0, 1.0)
     }
 
-    /// `true` cuando ya se cerró el lente (nunca con `con_bucle(true)`).
+    /// `true` cuando ya se cerró el iris (nunca con `con_bucle(true)`).
     pub fn terminada(&self) -> bool {
-        !self.bucle && self.t >= DURACION_S
+        !self.bucle && self.t >= self.duracion_total()
     }
 
-    /// Dibuja la animación centrada en `centro` (en coordenadas lógicas).
-    /// Pinta un fondo negro alrededor del lente: es a pantalla completa.
+    /// Salta al final (por ejemplo, si el jugador pulsa una tecla).
+    pub fn omitir(&mut self) {
+        self.t = self.duracion_total();
+    }
+
+    fn progreso_final(&self) -> f32 {
+        ((self.t - self.duracion_caida) / DURACION_FINAL).clamp(0.0, 1.0)
+    }
+
+    /// Avanza `dt` segundos (por ejemplo `1.0 / 60.0` por paso de física).
+    pub fn actualizar(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        if self.terminada() {
+            return;
+        }
+        let total = self.duracion_total();
+        self.t += dt;
+        if self.bucle && self.t >= total {
+            self.t -= total;
+        }
+        self.t = self.t.min(total);
+        self.cuadro = self.cuadro.wrapping_add(1);
+
+        let p = (self.t / self.duracion_caida).min(1.0);
+        let qf = self.progreso_final();
+
+        // Latido: cada vez más rápido. En cada uno, golpe, glitch y cambios.
+        self.cuenta_latido -= dt;
+        if self.cuenta_latido <= 0.0 {
+            self.latido();
+            let avance = (p + qf).min(1.0);
+            self.cuenta_latido += LATIDO_INICIAL + (LATIDO_FINAL - LATIDO_INICIAL) * avance;
+        }
+        self.pulso = (self.pulso - dt * 4.5).max(0.0);
+        self.glitch = (self.glitch - dt).max(0.0);
+        if self.destello_sprite > 0 {
+            self.destello_sprite -= 1;
+        }
+
+        // El vórtice se acelera durante la caída y se desboca en el final.
+        self.fase = (self.fase + (70.0 + 330.0 * p.powf(1.4) + 700.0 * qf + 500.0 * self.pulso) * dt).rem_euclid(256.0);
+        self.giro += (1.2 + 2.4 * p + 3.0 * qf) * dt;
+        self.anillos += (0.35 + 1.1 * p + 1.5 * qf) * dt;
+
+        // Chispas: convergen al centro girando.
+        let k = (-(1.4 + 1.0 * p) * dt).exp();
+        let giro_chispa = (0.9 + 1.0 * p) * dt;
+        for c in self.chispas.iter_mut() {
+            c.ang += giro_chispa;
+            c.r *= k;
+            if c.r < 0.07 {
+                c.ang = self.azar.rango(0.0, TAU);
+                c.r = self.azar.rango(0.9, 1.2);
+                c.color = self.azar.entero(NEON_N);
+            }
+        }
+
+        // Sacudida de cámara (en píxeles del búfer interno).
+        let amp = ((MARGEN - 1) as f32).min(3.0 * self.pulso + 0.8 * p + 1.2 * qf);
+        self.sacudida = (self.azar.rango(-amp, amp).round() as i32, self.azar.rango(-amp, amp).round() as i32);
+    }
+
+    /// Cada latido: golpe, y de vez en cuando nueva paleta / otro túnel.
+    fn latido(&mut self) {
+        self.latidos += 1;
+        let n = self.latidos;
+        self.pulso = 1.0;
+        if n % (if REDUCIR_PARPADEO { 4 } else { 2 }) == 0 {
+            self.tema = (self.tema + 1) % TEMAS.len();
+        }
+        if n % 4 == 2 {
+            self.mapa = 1 - self.mapa;
+        }
+        if n > 1 {
+            self.glitch = 0.12;
+            let cuantas = 2 + self.azar.entero(4);
+            self.tiras = (0..cuantas)
+                .map(|_| {
+                    let alto = 2 + self.azar.entero(6) as i32;
+                    let desp = (3 + self.azar.entero(12) as i32) * if self.azar.f() < 0.5 { -1 } else { 1 };
+                    (self.azar.f(), alto, desp)
+                })
+                .collect();
+            if !REDUCIR_PARPADEO {
+                self.destello_sprite = 2;
+            }
+        }
+    }
+
+    /// Dibuja la animación. `centro` es el centro de la pantalla en
+    /// coordenadas lógicas (la pantalla mide `2 * centro`). Es a pantalla
+    /// completa (con `con_captura(true)` el iris deja ver lo ya dibujado).
     pub fn dibujar(&self, ctx: &mut Context, lienzo: &mut Canvas, centro: Vec2) -> GameResult {
-        let formas = self.geometria();
+        let (ancho, alto) = (centro.x * 2.0, centro.y * 2.0);
+        if ancho < 2.0 || alto < 2.0 {
+            return Ok(());
+        }
+        let g = geometria(ancho, alto);
+
+        // 1) El vórtice (búfer pequeño, ampliado sin suavizado).
+        let rgba = {
+            let mut guardado = self.cache.borrow_mut();
+            if guardado.as_ref().map_or(true, |c| c.dim != (g.ww, g.hh)) {
+                *guardado = Some(Cache::nuevo(g.ww, g.hh));
+            }
+            self.rgba(guardado.as_ref().expect("cache recién creada"), &g, ancho, alto)
+        };
+        let imagen = Image::from_pixels(ctx, &rgba, ImageFormat::Rgba8UnormSrgb, g.ww as u32, g.hh as u32);
+        let (sx, sy) = self.sacudida;
+        lienzo.set_sampler(Sampler::nearest_clamp());
+        lienzo.draw(
+            &imagen,
+            DrawParam::new()
+                .dest([((sx - MARGEN) * g.f) as f32, ((sy - MARGEN) * g.f) as f32])
+                .scale([g.f as f32, g.f as f32]),
+        );
+        lienzo.set_default_sampler();
+
+        // 2) El personaje, encima (una sola malla por fotograma).
+        let formas = self.formas_personaje(&g, ancho, alto);
         let mut malla = MeshBuilder::new();
-        volcar(&formas, centro, &mut malla)?;
-        let malla = Mesh::from_data(ctx, malla.build());
-        lienzo.draw(&malla, DrawParam::new());
+        if volcar(&formas, Vec2::ZERO, &mut malla)? > 0 {
+            let malla = Mesh::from_data(ctx, malla.build());
+            lienzo.draw(&malla, DrawParam::new());
+        }
         Ok(())
     }
-}
 
-// ---------------------------------------------------------------------------
-// Línea de tiempo
-// ---------------------------------------------------------------------------
-
-fn estado_en(t: f32) -> Estado {
-    let t = t.clamp(0.0, DURACION_S);
-    let cierre = suave(8.4, DURACION_S, t);
-    let abertura = suave(0.0, 1.0, t) * (1.0 - cierre);
-    let alzar = suave(1.0, 2.5, t);
-    let cubrir = suave(2.7, 3.8, t);
-    let tension = suave(3.6, 7.0, t) * (1.0 - 0.6 * cierre);
-
-    let segmentos = if t < 3.6 {
-        6
-    } else if t < 5.4 {
-        8
-    } else {
-        12
-    };
-    let destello = [3.6_f32, 5.4]
-        .iter()
-        .filter(|&&c| t >= c)
-        .map(|&c| (-(t - c) * 8.0).exp())
-        .fold(0.0_f32, f32::max);
-
-    let giro = 0.12 * t + 0.10 * (t - 5.4).max(0.0).powi(2);
-
-    Estado {
-        t,
-        abertura,
-        alzar,
-        cubrir,
-        tension,
-        segmentos,
-        giro,
-        ojos_cerrados: suave(8.0, 8.6, t),
-        destello,
+    fn inicio(&self, ancho: f32, alto: f32) -> Vec2 {
+        let p = self.posicion.unwrap_or(Vec2::new(ancho / 2.0, alto / 2.0));
+        Vec2::new(p.x.clamp(ancho * 0.1, ancho * 0.9), p.y.clamp(alto * 0.1, alto * 0.9))
     }
 }
 
 // ---------------------------------------------------------------------------
-// Composición del fotograma
+// Trayectoria del personaje
 // ---------------------------------------------------------------------------
 
 impl AnimacionCaleidoscopio {
-    /// Todas las formas del fotograma actual, ya en orden de pintado.
-    fn geometria(&self) -> Vec<Forma> {
-        let e = estado_en(self.t);
-        let (h0, s0, _) = a_hsv(self.color);
-        let matiz = if s0 < 0.2 { 0.76 } else { h0 };
-        let radio_lente = RADIO_LENTE * ease_salida(e.abertura);
-        let mut salida: Vec<Forma> = Vec::with_capacity(2400);
+    /// Trayectoria: viaja al centro (crece) y luego orbita en espiral,
+    /// temblando, mientras se encoge y gira como loco hasta desaparecer.
+    /// `None` cuando ya se lo ha tragado el vórtice. Es función pura del
+    /// tiempo: la órbita se integra en forma cerrada.
+    fn pose_en(&self, t: f32, ancho: f32, alto: f32, inicio: Vec2) -> Option<Pose> {
+        let (cx, cy) = (ancho / 2.0, alto / 2.0);
+        let p = t / self.duracion_caida;
+        if p >= 1.0 {
+            return None;
+        }
+        if p < P_ACERCAR {
+            let q = p / P_ACERCAR;
+            let e = q * q * (3.0 - 2.0 * q);
+            return Some(Pose { x: inicio.x + (cx - inicio.x) * e, y: inicio.y + (cy - inicio.y) * e, escala: 1.0 + 0.9 * e, giro: 0.0, q: 0.0 });
+        }
+        let q = (p - P_ACERCAR) / (1.0 - P_ACERCAR);
+        // Integral de (3 + 4q) dt con q = u / (duracion * (1 - P_ACERCAR)).
+        let u = (t - P_ACERCAR * self.duracion_caida).max(0.0);
+        let ang = self.ang_orbita + 3.0 * u + 4.0 * u * u / (2.0 * self.duracion_caida * (1.0 - P_ACERCAR));
+        let mut radio = 0.2 * ancho.min(alto) * (PI * q).sin().max(0.0).powf(0.8);
+        radio *= 1.0 + 0.12 * (t * 23.0).sin();
+        Some(Pose {
+            x: cx + ang.cos() * radio,
+            y: cy + ang.sin() * radio * 0.75,
+            escala: 1.9 * (1.0 - q.powf(1.3)).max(0.0).powf(1.2),
+            giro: q.powf(1.3) * 1440.0 * self.signo,
+            q,
+        })
+    }
 
-        if radio_lente < 3.0 {
-            // Lente cerrado: pantalla negra.
-            salida.push(rect_centrado(Vec2::ZERO, 2400.0, 2400.0, Color::BLACK));
-            return salida;
+    /// Últimas posiciones (de la más antigua a la más reciente, de dos en
+    /// dos): la estela de siluetas. Mientras se oculta, la cola se va comiendo.
+    fn historial(&self, t: f32, ancho: f32, alto: f32, inicio: Vec2) -> Vec<(f32, f32)> {
+        let paso = 1.0 / 60.0;
+        let (t_ref, quitar) = if t < self.duracion_caida {
+            (t, 0)
+        } else {
+            ((self.duracion_caida - 1e-3).max(0.0), ((t - self.duracion_caida) / paso) as usize + 1)
+        };
+        let total = HISTORIAL_ESTELA * 2;
+        let mut v = Vec::with_capacity(total);
+        for k in 0..total {
+            let tk = t_ref - (total - 1 - k) as f32 * paso;
+            if tk < 0.0 {
+                continue;
+            }
+            if let Some(p) = self.pose_en(tk, ancho, alto, inicio) {
+                v.push((p.x, p.y));
+            }
+        }
+        let q = quitar.min(v.len());
+        v.drain(..q);
+        v.into_iter().step_by(2).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// El vórtice (búfer de baja resolución)
+// ---------------------------------------------------------------------------
+
+impl AnimacionCaleidoscopio {
+    /// Pinta el vórtice y devuelve los píxeles RGBA del búfer interno.
+    fn rgba(&self, c: &Cache, g: &Geo, ancho: f32, alto: f32) -> Vec<u8> {
+        let (w, h) = (g.ww, g.hh);
+        let mut buf = Buf::nuevo(w, h);
+        let (cx, cy) = (w / 2, h / 2);
+        let rmax = (w as f32 / 2.0).hypot(h as f32 / 2.0);
+        let neon = neon_tabla();
+        let paleta = &c.paletas[self.tema];
+        let oscuro = TEMAS[self.tema].separador;
+        let cuadro = self.cuadro as usize;
+        let (cxf, cyf) = (cx as f32, cy as f32);
+
+        // 1) Túnel: solo se rota la paleta (palette cycling).
+        let corte = (self.fase as usize) % 256;
+        let mapa = &c.mapas[self.mapa];
+        for (i, px) in buf.px.iter_mut().enumerate() {
+            *px = paleta[(mapa[i] as usize + corte) % 256];
         }
 
-        // 1) Fondo del lente (disco oscuro que se tiñe con la tensión).
-        salida.push(circulo(
-            Vec2::ZERO,
-            RADIO_LENTE + 6.0,
-            hsv(matiz, 0.55, 0.09 + 0.07 * e.tension, 1.0),
-            SEGMENTOS_CIRCULO,
-        ));
-
-        // 2) Fondo -> recorte en cuña -> copias en espejo (el personaje NO se pliega).
-        let mut escena = Vec::with_capacity(512);
-        self.fondo(&e, matiz, &mut escena);
-
-        let n = e.segmentos;
-        let zeta = TAU / n as f32;
-        // La ventana del caleidoscopio vaga por la escena: así el fondo nunca se repite.
-        let a = 0.9 * (0.7 * e.t).sin() + 0.4 * (1.9 * e.t + 1.0).sin() - zeta / 2.0;
-        plegar(&escena, n, a, e.giro, &mut salida);
-
-        // 3) Viñeta de profundidad en el borde interior del lente.
-        for i in 0..6 {
-            let f = i as f32 / 6.0;
-            salida.extend(anillo(
-                radio_lente - 30.0 + 5.0 * i as f32,
-                radio_lente - 25.0 + 5.0 * i as f32,
-                Color::new(0.0, 0.0, 0.02, 0.05 + 0.22 * f * f),
-                SEGMENTOS_CIRCULO,
-            ));
+        // 2) Rayas de velocidad oscuras, girando al revés.
+        let (r0, r1) = (rmax * 0.08, rmax * 1.1);
+        for k in 0..NUM_RAYAS {
+            let a = -self.giro * 0.5 + k as f32 * TAU / NUM_RAYAS as f32;
+            let (ca, sa) = (a.cos(), a.sin());
+            linea(
+                &mut buf,
+                ((cxf + ca * r0) as i32, (cyf + sa * r0) as i32),
+                ((cxf + ca * r1) as i32, (cyf + sa * r1) as i32),
+                if k % 3 == 0 { 2 } else { 1 },
+                oscuro,
+            );
         }
 
-        // 4) El personaje, una sola vez y en primer plano, sobre un halo oscuro
-        //    que lo separa del fondo.
-        let latido = 0.5 + 0.5 * (e.t * 2.0).sin();
-        salida.push(circulo(
-            Vec2::ZERO,
-            178.0 + 6.0 * latido + 10.0 * e.tension,
-            hsv(matiz + 0.5, 0.6, 0.95, 0.10 + 0.10 * e.tension),
-            SEGMENTOS_CIRCULO,
-        ));
-        salida.push(circulo(Vec2::ZERO, 156.0, Color::new(0.01, 0.0, 0.03, 0.58), SEGMENTOS_CIRCULO));
-        self.colocar_personaje(&e, &mut salida);
-
-        // 5) Máscara negra fuera del lente + marco de bloques que giran.
-        salida.extend(anillo(radio_lente, 900.0, Color::BLACK, SEGMENTOS_CIRCULO));
-        salida.extend(anillo(
-            radio_lente - 2.0,
-            radio_lente + 3.0,
-            hsv(matiz, 0.5, 0.18 + 0.22 * e.tension, 1.0),
-            SEGMENTOS_CIRCULO,
-        ));
-        let bloques = 44;
-        for i in 0..bloques {
-            let ang = i as f32 / bloques as f32 * TAU - e.t * 0.25 * (1.0 + e.tension);
-            let latido = 0.5 + 0.5 * (e.t * 3.0 + i as f32 * 0.7).sin();
-            let lado = 4.0 + 4.0 * latido * (0.4 + e.tension);
-            let c = Vec2::new(ang.cos(), ang.sin()) * (radio_lente + 7.0);
-            let color = hsv(matiz + 0.55 * (i % 2) as f32 + 0.1 * latido, 0.7, 0.55 + 0.4 * latido, 0.9);
-            salida.push(rect_rot(c, lado, lado, ang + e.t, color));
+        // 3) Anillos poligonales (cuadrados, hexágonos, octógonos) que se
+        //    cierran hacia el centro girando a distinta velocidad.
+        for k in 0..NUM_ANILLOS {
+            let fase = (self.anillos + k as f32 / NUM_ANILLOS as f32).rem_euclid(1.0);
+            let r = rmax * 1.1 * (1.0 - fase).powf(2.2);
+            if r < 3.0 {
+                continue;
+            }
+            let lados = [4, 6, 8, 4, 6, 8][k % 6];
+            let a0 = self.giro * (1.0 + 0.15 * k as f32) * if k % 2 == 1 { 1.0 } else { -1.0 };
+            let pts: Vec<(i32, i32)> = (0..lados)
+                .map(|i| {
+                    let a = a0 + TAU * i as f32 / lados as f32;
+                    ((cxf + a.cos() * r) as i32, (cyf + a.sin() * r) as i32)
+                })
+                .collect();
+            poligono(&mut buf, &pts, if r > rmax * 0.3 { 2 } else { 1 }, neon[(k * 3 + cuadro / 3) % NEON_N]);
         }
 
-        // 6) Fogonazo en los cambios de fase.
-        if e.destello > 0.01 {
-            salida.push(rect_centrado(
-                Vec2::ZERO,
-                2400.0,
-                2400.0,
-                Color::new(1.0, 1.0, 1.0, 0.55 * e.destello),
-            ));
+        // 4) Chispas que se precipitan al centro (estela + cabeza cuadrada o
+        //    cruz de 5 píxeles cuando están cerca del borde).
+        let (lejos, medio) = (rmax * 0.55, rmax * 0.28);
+        for ch in &self.chispas {
+            let r = ch.r * rmax;
+            let color = neon[(ch.color + cuadro / 2) % NEON_N];
+            let (x, y) = ((cxf + ch.ang.cos() * r) as i32, (cyf + ch.ang.sin() * r) as i32);
+            let rc = r * 1.22;
+            let cola = ((cxf + (ch.ang - 0.10).cos() * rc) as i32, (cyf + (ch.ang - 0.10).sin() * rc) as i32);
+            linea(&mut buf, cola, (x, y), 1, color);
+            if r > lejos {
+                rect_lleno(&mut buf, x - 1, y, 3, 1, BLANCO);
+                rect_lleno(&mut buf, x, y - 1, 1, 3, BLANCO);
+            } else if r > medio {
+                rect_lleno(&mut buf, x, y, 2, 2, color);
+            } else {
+                buf.poner(x, y, BLANCO);
+            }
+        }
+
+        // 5) Glitch: tiras horizontales desplazadas en cada latido.
+        if self.glitch > 0.0 && !self.tiras.is_empty() {
+            let copia = buf.px.clone();
+            for &(frac, alto_t, dx) in &self.tiras {
+                let y0 = ((frac * h as f32) as i32).clamp(0, h - 1);
+                for y in y0..(y0 + alto_t).min(h) {
+                    for x in 0..w {
+                        let nx = x + dx;
+                        if nx >= 0 && nx < w {
+                            buf.px[(y * w + nx) as usize] = copia[(y * w + x) as usize];
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6) Viñeta con tramado: el centro se hunde en negro.
+        for (px, &nivel) in buf.px.iter_mut().zip(c.vineta.iter()) {
+            if nivel > 0 {
+                *px = COLORES_VINETA[nivel as usize - 1];
+            }
+        }
+
+        // 7) Pozo: núcleo negro con anillos que laten.
+        let rp = ((rmax * 0.07 * (1.0 + 0.3 * self.pulso)) as i32).max(2);
+        circulo_lleno(&mut buf, cx, cy, rp, [0, 0, 0]);
+        circulo_anillo(&mut buf, cx, cy, rp + 1, 1, neon[(cuadro / 2) % NEON_N]);
+        circulo_anillo(&mut buf, cx, cy, rp + 4, 1, neon[(cuadro / 2 + 5) % NEON_N]);
+
+        // 8) Iris de entrada: el vórtice se abre desde el personaje y fuera de
+        //    él queda lo que el juego ya hubiera dibujado.
+        let mut iris: Option<(i32, i32, f32)> = None;
+        if self.captura && self.t < DURACION_ENTRADA {
+            let e = self.t / DURACION_ENTRADA;
+            let inicio = self.inicio(ancho, alto);
+            let (ix, iy) = ((inicio.x / g.f as f32) as i32 + MARGEN, (inicio.y / g.f as f32) as i32 + MARGEN);
+            let esquinas = [(MARGEN, MARGEN), (MARGEN + g.w, MARGEN), (MARGEN, MARGEN + g.h), (MARGEN + g.w, MARGEN + g.h)];
+            let iris_max = esquinas.iter().map(|&(ex, ey)| ((ix - ex) as f32).hypot((iy - ey) as f32)).fold(0.0_f32, f32::max) + 4.0;
+            let rad = (iris_max * e.powf(0.85)) as i32;
+            circulo_anillo(&mut buf, ix, iy, rad + 1, 2, neon[(cuadro * 2) % NEON_N]);
+            iris = Some((ix, iy, (rad + 2) as f32));
+        }
+
+        // 9) Final: onda de choque, destello y cierre de iris en negro.
+        let qf = self.progreso_final();
+        if qf > 0.0 {
+            for k in 0..3 {
+                let rad = (qf * rmax * (1.25 - 0.22 * k as f32)) as i32;
+                if rad > 1 {
+                    let color = if k % 2 == 0 { BLANCO } else { neon[(cuadro + k * 4) % NEON_N] };
+                    circulo_anillo(&mut buf, cx, cy, rad, if k == 0 { 3 } else { 2 }, color);
+                }
+            }
+            if qf < 0.3 && !REDUCIR_PARPADEO {
+                let r_flash = (rmax * 0.25 * (1.0 - qf / 0.3)) as i32;
+                if r_flash > 0 {
+                    circulo_lleno(&mut buf, cx, cy, r_flash, BLANCO);
+                }
+            }
+            if qf > 0.4 {
+                let e = ((qf - 0.4) / 0.6).min(1.0);
+                let e = e * e * (3.0 - 2.0 * e);
+                cerrar_iris(&mut buf, (rmax * 1.15 * (1.0 - e)) as i32, neon[(cuadro * 2) % NEON_N]);
+            }
+        }
+
+        // A RGBA (con el hueco del iris de entrada transparente).
+        let mut salida = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let p = buf.px[(y * w + x) as usize];
+                let visible = match iris {
+                    Some((ix, iy, r)) => (((x - ix) * (x - ix) + (y - iy) * (y - iy)) as f32) <= r * r,
+                    None => true,
+                };
+                salida.extend_from_slice(&[p[0], p[1], p[2], if visible { 255 } else { 0 }]);
+            }
         }
         salida
     }
+}
 
-    /// Pétalos y figuras flotantes: la "materia" que el caleidoscopio multiplica.
-    fn fondo(&self, e: &Estado, matiz: f32, salida: &mut Vec<Forma>) {
-        let t = e.t;
-        // El tiempo "fluido" se acelera con la tensión sin dar saltos.
-        let tf = t + 0.08 * (t - 3.6).max(0.0).powi(2);
-
-        // Ondas que se expanden desde el centro (círculos concéntricos).
-        for k in 0..3 {
-            let fase = (t * 0.22 + k as f32 / 3.0).fract();
-            let radio = 40.0 + fase * 260.0;
-            let color = hsv(matiz + 0.5 + 0.04 * k as f32, 0.65, 0.95, 0.30 * (1.0 - fase) * (0.5 + e.tension));
-            salida.extend(anillo(radio, radio + 3.0 + 5.0 * e.tension, color, SEGMENTOS_CIRCULO));
-        }
-
-        // Pétalos largos y translúcidos que dan campos de color.
-        for i in 0..10 {
-            let fi = i as f32;
-            let sentido = if i % 2 == 0 { 1.0 } else { -0.7 };
-            let ang = fi * TAU / 10.0 + tf * 0.09 * sentido;
-            let largo = 250.0 + 40.0 * (t * 0.8 + fi).sin();
-            let ancho = 36.0 + 12.0 * (t * 1.3 + fi * 1.7).sin();
-            let dir = Vec2::new(ang.cos(), ang.sin());
-            let nor = Vec2::new(-dir.y, dir.x);
-            let acento = ACENTOS[i % 3];
-            salida.push(Forma {
-                puntos: vec![
-                    dir * 24.0,
-                    dir * (largo * 0.38) + nor * ancho,
-                    dir * largo,
-                    dir * (largo * 0.38) - nor * ancho,
-                ],
-                color: hsv(matiz + acento + 0.03 * (t * 0.4 + fi).sin(), 0.80, 0.80 + 0.2 * e.tension, 0.42),
-            });
-            // Nervio claro en el centro del pétalo.
-            salida.push(Forma {
-                puntos: vec![
-                    dir * 30.0,
-                    dir * (largo * 0.38) + nor * (ancho * 0.18),
-                    dir * (largo * 0.86),
-                    dir * (largo * 0.38) - nor * (ancho * 0.18),
-                ],
-                color: hsv(matiz + acento + 0.5, 0.45, 1.0, 0.28),
-            });
-        }
-
-        // Anillos de cuentas que giran cada uno a su ritmo.
-        for (j, (radio, cuentas)) in [(96.0_f32, 10), (150.0, 14), (206.0, 18), (262.0, 22)].into_iter().enumerate() {
-            let sentido = if j % 2 == 0 { 1.0 } else { -1.0 };
-            for c in 0..cuentas {
-                let ang = c as f32 / cuentas as f32 * TAU + sentido * tf * (0.35 - 0.05 * j as f32);
-                let latido = 0.5 + 0.5 * (t * 3.0 + c as f32 * 0.9 + j as f32).sin();
-                let lado = 5.0 + 4.0 * latido;
-                let p = Vec2::new(ang.cos(), ang.sin()) * (radio + 5.0 * (t * 1.1 + c as f32).sin());
-                let color = hsv(matiz + ACENTOS[(c + j) % 5], 0.7, 1.0, 0.55 + 0.4 * latido);
-                salida.push(rect_rot(p, lado, lado, ang + PI / 4.0, color));
-            }
-        }
-
-        // Figuras que orbitan.
-        for f in &self.flotantes {
-            let ang = f.angulo + f.omega * tf;
-            let radio = f.radio + f.amp_radio * (f.fase + t * 1.3).sin();
-            let c = Vec2::new(ang.cos(), ang.sin()) * radio;
-            let giro = f.fase + tf * f.omega * 2.0;
-            let tono_h = matiz + ACENTOS[(f.matiz * 4.99) as usize] + 0.03 * (t * 0.6 + f.fase).sin();
-            let color = hsv(tono_h, f.saturacion, f.valor, f.alfa);
-            let tam = f.tam * (1.0 + 0.18 * (t * 2.2 + f.fase).sin());
-            match f.tipo {
-                0 => salida.push(rect_rot(c, tam, tam, giro, color)),
-                1 => salida.push(rect_rot(c, tam, tam, giro + PI / 4.0, color)),
-                2 => {
-                    // Ojito suelto orientado como la figura.
-                    let mira = Vec2::new((t * 1.4 + f.fase).sin(), (t * 1.1 + f.fase * 2.0).cos());
-                    let desv = rotar(mira * (tam * 0.12), giro);
-                    salida.push(rect_rot(c, tam * 1.9, tam * 1.2, giro, tono(color, 0.15)));
-                    salida.push(rect_rot(c, tam * 1.7, tam * 1.0, giro, Color::new(0.96, 0.96, 0.92, 0.95)));
-                    salida.push(rect_rot(c + desv, tam * 0.75, tam * 0.75, giro, color));
-                    salida.push(rect_rot(c + desv, tam * 0.34, tam * 0.34, giro, Color::new(0.03, 0.0, 0.05, 1.0)));
-                }
-                3 => {
-                    let g = tam * 0.28;
-                    for (dx, dy, w, h) in [
-                        (0.0, -tam / 2.0, tam, g),
-                        (0.0, tam / 2.0, tam, g),
-                        (-tam / 2.0, 0.0, g, tam),
-                        (tam / 2.0, 0.0, g, tam),
-                    ] {
-                        salida.push(rect_rot(c + rotar(Vec2::new(dx, dy), giro), w, h, giro, color));
-                    }
-                }
-                _ => {
-                    salida.push(rect_rot(c, tam * 1.4, tam * 0.4, giro, color));
-                    salida.push(rect_rot(c, tam * 0.4, tam * 1.4, giro, color));
-                }
+/// Todo lo que queda fuera de `rad` píxeles del centro, en negro.
+fn cerrar_iris(buf: &mut Buf, rad: i32, borde: Rgb) {
+    if rad <= 0 {
+        buf.px.iter_mut().for_each(|p| *p = [0, 0, 0]);
+        return;
+    }
+    let (cx, cy) = (buf.w / 2, buf.h / 2);
+    let limite = ((rad + 2) * (rad + 2)) as i64;
+    for y in 0..buf.h {
+        for x in 0..buf.w {
+            let (dx, dy) = ((x - cx) as i64, (y - cy) as i64);
+            if dx * dx + dy * dy > limite {
+                buf.px[(y * buf.w + x) as usize] = [0, 0, 0];
             }
         }
     }
-
-    /// Escala y centra el personaje (coordenadas locales de `player.rs`).
-    fn colocar_personaje(&self, e: &Estado, salida: &mut Vec<Forma>) {
-        // Temblor: ruido a 30 Hz, más fuerte con la tensión.
-        let cuadro = (e.t * 30.0) as i32;
-        let sacudida = Vec2::new(
-            ruido(cuadro, self.semilla) * 1.6 * e.tension,
-            ruido(cuadro + 977, self.semilla) * 1.2 * e.tension,
-        );
-        let local = self.construir_personaje(e);
-        // Centra el cuerpo (de y = -53 a 35 en coordenadas locales) en el lente.
-        let origen = Vec2::new(0.0, 9.0 * ESCALA);
-        for mut f in local {
-            for p in &mut f.puntos {
-                *p = origen + (*p + sacudida) * ESCALA;
-            }
-            salida.push(f);
-        }
-    }
+    circulo_anillo(buf, cx, cy, rad + 2, 2, borde);
 }
 
 // ---------------------------------------------------------------------------
-// El personaje (misma anatomía que `Jugador::construir_cuerpo`)
+// El personaje (malla de ggez, bloques de 4 px)
 // ---------------------------------------------------------------------------
 
 impl AnimacionCaleidoscopio {
-    /// Coordenadas locales: origen en el centro del cuerpo de pie, y
-    /// hacia arriba es `y` negativa. Todo alineado a la rejilla de 4 px.
-    fn construir_personaje(&self, e: &Estado) -> Vec<Forma> {
+    /// Todas las formas del personaje (estela, contorno y cuerpo) en píxeles
+    /// de pantalla, ya en orden de pintado.
+    fn formas_personaje(&self, g: &Geo, ancho: f32, alto: f32) -> Vec<Forma> {
+        let f = g.f as f32;
+        let unidad = (alto / 720.0).max(0.75);
+        let inicio = self.inicio(ancho, alto);
+        let neon = neon_tabla();
+        let cuadro = self.cuadro as usize;
+        let (dx, dy) = (self.sacudida.0 as f32 * f, self.sacudida.1 as f32 * f);
+        // Pega la posición a la rejilla de píxeles gordos del fondo.
+        let ajustar = |x: f32, y: f32| Vec2::new((x / f).round() * f + dx, (y / f).round() * f + dy);
+        let color_de = |c: Rgb| Color::from_rgb(c[0], c[1], c[2]);
+        let hist = self.historial(self.t, ancho, alto, inicio);
+        let n = hist.len();
+
+        let pose = self.pose_en(self.t, ancho, alto, inicio);
+        let esc = pose.map(|p| p.escala * (1.0 + 0.16 * self.pulso));
+        let visible = match (pose, esc) {
+            (Some(p), Some(e)) => !(p.q > 0.8 && self.cuadro % 3 == 0) && e > 0.05,
+            _ => false,
+        };
+
+        let mut salida: Vec<Forma> = Vec::with_capacity(if visible { 2400 } else { 16 });
+        let (pose, esc) = match (pose, esc) {
+            (Some(p), Some(e)) if visible => (p, e),
+            _ => {
+                // Quedan las cuentas de la estela encogiéndose.
+                for (i, &(hx, hy)) in hist.iter().enumerate() {
+                    let lado = (((18.0 * unidad * (i + 1) as f32 / (n + 1) as f32) as i32 / g.f) * g.f).max(g.f) as f32;
+                    let color = color_de(neon[(cuadro * 2 + i * 3) % NEON_N]);
+                    let c = ajustar(hx, hy);
+                    salida.push(rect_esquina(c.x - (lado / 2.0).floor(), c.y - (lado / 2.0).floor(), lado, lado, color));
+                }
+                return salida;
+            }
+        };
+
+        let escala = ((esc.max(0.02) * unidad * 12.0).round() / 12.0).max(1.0 / 12.0);
+        let angulo = ((25.0 * (self.t * 9.0).sin() + pose.giro) / 15.0).round() * 15.0; // pasos de 15°
+        let ang = angulo.to_radians();
+        let local = self.construir_actor(self.t);
+        let pos = ajustar(pose.x, pose.y);
+
+        // Estela de siluetas de colores que se encogen hacia atrás.
+        for (i, &(hx, hy)) in hist.iter().enumerate() {
+            let k = 0.45 + 0.5 * (i + 1) as f32 / (n + 1) as f32;
+            let color = color_de(neon[(cuadro * 2 + i * 3) % NEON_N]);
+            salida.extend(transformar(&local, ajustar(hx, hy), escala * k, ang, Some(color)));
+        }
+
+        // Contorno negro grueso (un píxel gordo del fondo, o casi).
+        let grosor = (f / 2.0).floor().max(1.0) + 1.0;
+        let grosor = grosor.max(2.0);
+        for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            salida.extend(transformar(&local, pos + Vec2::new(ox, oy) * grosor, escala, ang, Some(Color::BLACK)));
+        }
+
+        // Cuerpo (o destello blanco del golpe).
+        let destello = if self.destello_sprite > 0 { Some(Color::WHITE) } else { None };
+        salida.extend(transformar(&local, pos, escala, ang, destello));
+        salida
+    }
+
+    /// Personaje en caída libre. Coordenadas locales: origen en el centro del
+    /// cuerpo de pie, hacia arriba es `y` negativa, todo alineado a la rejilla
+    /// de 4 px. Brazos y piernas pedaleando, pelo al viento y la cara del modo
+    /// infinito (ojos locos y sonrisa).
+    fn construir_actor(&self, t: f32) -> Vec<Forma> {
         let mut o: Vec<Forma> = Vec::with_capacity(160);
-        let t = e.t;
         let base = self.color;
         let claro = tono(base, 1.45);
         let brillo = tono(base, 1.75);
@@ -475,209 +1020,103 @@ impl AnimacionCaleidoscopio {
         let contorno = tono(base, 0.16);
         let blanco = Color::from_rgb(245, 245, 245);
 
-        // --- Ritmo: sigue "andando" aunque suba las manos, cada vez más asustado.
-        let actividad = mezcla(1.0, 0.35, e.alzar);
-        let paso = (t * (9.0 + 6.0 * e.tension)).sin();
-        let bob = (paso.abs() * 3.0 * actividad).round();
-        let agachado = 0.35 * e.cubrir;
-        let alto_pierna = dim(24.0 - 12.0 * agachado);
-        let alto_torso = dim(26.0 - 8.0 * agachado);
-        let lado_cabeza = dim(26.0 - 4.0 * agachado);
-        let base_y = 35.0 - bob;
+        // Alternar "subiendo/bajando" cambia piernas, brazos y pelo: pedaleo.
+        let pedal = if ((t / 0.10) as i32) % 2 == 0 { 1.0_f32 } else { -1.0 };
+        let (alto_pierna, alto_torso, lado_cabeza) = (24.0_f32, 26.0_f32, 26.0_f32);
+        let pierna_y = 35.0 - alto_pierna;
+        let torso_y = pierna_y - alto_torso;
+        let cabeza_y = torso_y - lado_cabeza;
 
-        // --- Piernas
-        let pierna_y = base_y - alto_pierna;
-        let desfase = (paso * actividad * 2.0).round();
-        for (lado, elevar) in [
-            (-1.0_f32, paso.max(0.0) * actividad * 8.0),
-            (1.0, (-paso).max(0.0) * actividad * 8.0),
-        ] {
-            let alto = dim((alto_pierna - elevar).max(4.0));
-            let x = if lado < 0.0 { -12.0 - desfase } else { 3.0 + desfase };
+        // Piernas: una encogida, otra estirada, y se turnan.
+        for (lado, arriba) in [(-1.0_f32, pedal > 0.0), (1.0, pedal < 0.0)] {
+            let alto = dim(if arriba { alto_pierna - 10.0 } else { alto_pierna });
+            let x = if lado < 0.0 { -15.0 } else { 6.0 };
             bloque(&mut o, x, pierna_y, 9.0, alto, oscuro, contorno);
             bloque(&mut o, x - 1.0, pierna_y + alto - 4.0, 13.0, 4.0, muy_oscuro, contorno);
         }
 
-        // --- Torso
-        let torso_y = pierna_y - alto_torso;
+        // Torso.
         bloque(&mut o, -14.0, torso_y, 28.0, alto_torso, base, contorno);
         bloque_simple(&mut o, 10.0, torso_y, 4.0, alto_torso, oscuro);
         bloque_simple(&mut o, -14.0, torso_y + alto_torso - 4.0, 28.0, 4.0, muy_oscuro);
         bloque_simple(&mut o, 0.0, torso_y + alto_torso - 4.0, 4.0, 4.0, claro);
 
-        // --- Cabeza, pelo y cara
-        let cabeza_y = torso_y - lado_cabeza;
-        let centro_cabeza_y = cabeza_y + lado_cabeza / 2.0;
+        // Cabeza y pelo al viento.
         bloque(&mut o, -lado_cabeza / 2.0, cabeza_y, lado_cabeza, lado_cabeza, claro, contorno);
         bloque_simple(&mut o, -lado_cabeza / 2.0 + 4.0, cabeza_y + 4.0, 8.0, 4.0, brillo);
-
-        // Pelo: se eriza con el miedo.
-        let erizado = (e.tension * 3.0).floor();
-        for (indice, (desp, alto)) in [(-8.0_f32, 4.0_f32), (0.0, 8.0), (8.0, 4.0)].iter().enumerate() {
-            let extra = erizado * 4.0 * if indice == 1 { 1.0 } else { 0.5 };
-            let niveles = ((alto + extra) / 4.0).floor().max(1.0) as i32;
+        for (indice, (desp, alto)) in [(-8.0_f32, 8.0_f32), (0.0, 12.0), (8.0, 8.0)].iter().enumerate() {
+            let niveles = (alto / 4.0).floor() as i32;
             for nivel in 0..niveles {
-                let ladeo = ((t * 14.0 + indice as f32).sin() * e.tension * nivel as f32 * 0.8).round();
+                let ladeo = ((t * 14.0 + indice as f32).sin() * nivel as f32 * 0.9).round();
                 bloque_simple(&mut o, desp - 2.0 + ladeo, cabeza_y - (nivel as f32 + 1.0) * 4.0, 4.0, 4.0, contorno);
             }
         }
 
-        // Cara (se verá solo mientras las manos no la tapen).
-        let sac = {
-            let q = (t * 10.0) as i32;
-            Vec2::new(
-                (ruido(q, self.semilla ^ 11) * (0.4 + e.tension) * 2.0).round(),
-                (ruido(q + 31, self.semilla ^ 11) * (0.4 + e.tension) * 2.0).round(),
-            )
-        };
-        let tam_ojo = if e.alzar > 0.2 { 12.0 } else { 8.0 };
-        let ojo_y = cabeza_y + lado_cabeza * 0.40;
-        let blink = onda_parpadeo(t, 0.0, 2.6, 0.2) * (1.0 - e.alzar);
-        for lado in [-1.0_f32, 1.0] {
-            let x = lado * lado_cabeza * 0.34;
-            let ex = x - tam_ojo / 2.0;
-            if blink > 0.5 {
-                bloque_simple(&mut o, ex, ojo_y + 4.0, tam_ojo, 4.0, contorno);
-                continue;
+        // Cara.
+        let q = (t * 10.0) as i32;
+        let sac = Vec2::new((ruido(q, self.semilla ^ 11) * 2.0).round(), (ruido(q + 31, self.semilla ^ 11) * 2.0).round());
+        if self.euforico {
+            // Ojos locos: muy abiertos, pupilas pequeñas que no paran.
+            let ojo_y = cabeza_y + lado_cabeza * 0.25;
+            for lado in [-1.0_f32, 1.0] {
+                let ex = lado * lado_cabeza * 0.34 - 6.0;
+                bloque_simple(&mut o, ex, ojo_y, 12.0, 12.0, blanco);
+                bloque_simple(&mut o, ex + 4.0 + sac.x, ojo_y + 4.0 + sac.y, 4.0, 4.0, contorno);
             }
-            bloque_simple(&mut o, ex, ojo_y, tam_ojo, tam_ojo, blanco);
-            let px = (tam_ojo - 4.0) / 2.0 + sac.x;
-            let py = (tam_ojo - 4.0) / 2.0 + sac.y;
-            bloque_simple(&mut o, ex + px, ojo_y + py, 4.0, 4.0, contorno);
-        }
-        let boca_y = cabeza_y + lado_cabeza * 0.81;
-        if e.alzar > 0.25 {
-            let abierta = 8.0 + 4.0 * e.tension * (0.5 + 0.5 * (t * 17.0).sin().abs());
-            bloque_simple(&mut o, -abierta / 2.0, boca_y - 2.0, abierta, abierta * 0.75, contorno);
+            // Sonrisa enorme con dientes.
+            let boca_y = cabeza_y + lado_cabeza * 0.66;
+            bloque_simple(&mut o, -8.0, boca_y, 16.0, 8.0, contorno);
+            bloque_simple(&mut o, -6.0, boca_y, 12.0, 4.0, blanco);
         } else {
+            let ojo_y = cabeza_y + lado_cabeza * 0.40;
+            for lado in [-1.0_f32, 1.0] {
+                let ex = lado * lado_cabeza * 0.34 - 4.0;
+                bloque_simple(&mut o, ex, ojo_y, 8.0, 8.0, blanco);
+                bloque_simple(&mut o, ex + 2.0 + sac.x, ojo_y + 2.0 + sac.y, 4.0, 4.0, contorno);
+            }
+            let boca_y = cabeza_y + lado_cabeza * 0.81;
             bloque_simple(&mut o, -6.0, boca_y, 12.0, 4.0, contorno);
             bloque_simple(&mut o, -6.0, boca_y - 4.0, 4.0, 4.0, contorno);
             bloque_simple(&mut o, 2.0, boca_y - 4.0, 4.0, 4.0, contorno);
         }
 
-        // --- Brazos y manos
-        let mut manos = [Vec2::ZERO; 2];
+        // Brazos en alto, agitando las manos.
         for (indice, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let fase = indice as f32 * 1.9 + if pedal > 0.0 { 0.0 } else { 0.8 };
             let hombro = Vec2::new(lado * 18.0, torso_y + 6.0);
-            let reposo = Vec2::new(lado * 22.0, torso_y + 22.0);
-            let abierto = Vec2::new(lado * 36.0, centro_cabeza_y - 10.0);
-            let cubierto = Vec2::new(lado * 9.0, centro_cabeza_y + 3.0);
-
-            let mut mano = lerp2(lerp2(reposo, abierto, e.alzar), cubierto, e.cubrir);
-            // Manos nerviosas mientras suben; temblorosas cuando tapan.
-            let fase = indice as f32 * 1.9;
-            let nervios = 1.0 - 0.8 * e.cubrir;
-            mano += Vec2::new(
-                (t * 5.0 + fase).sin() * 3.0 * e.alzar * nervios,
-                (t * 4.3 + fase).cos() * 2.0 * e.alzar * nervios,
-            );
-            mano += Vec2::new((t * 40.0 + fase).sin(), (t * 33.0 + fase).cos()) * 0.9 * e.tension * e.cubrir;
-            manos[indice] = mano;
-
-            // Codo hacia fuera: con las manos en la cara los codos quedan abiertos.
-            let flexion = 2.0 + 10.0 * e.alzar.max(e.cubrir);
+            let mano = Vec2::new(lado * 34.0 + (t * 13.0 + fase).sin() * 4.0, torso_y - 24.0 + (t * 11.0 + fase).cos() * 6.0);
             let d = mano - hombro;
             let mut nor = Vec2::new(-d.y, d.x);
             nor /= (nor.x * nor.x + nor.y * nor.y).sqrt().max(0.001);
             if nor.x * lado < 0.0 {
                 nor = -nor;
             }
-            let codo = (hombro + mano) / 2.0 + nor * flexion;
+            let codo = (hombro + mano) / 2.0 + nor * 8.0;
             dibujar_brazo(&mut o, &[hombro, codo, mano], claro, oscuro, contorno);
+            bloque(&mut o, mano.x - 5.0, mano.y - 5.0, 10.0, 10.0, claro, contorno);
         }
-        // Las manos van después: tapan la cara y los brazos.
-        for (indice, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
-            self.mano_con_ojo(&mut o, manos[indice], lado, indice as f32, e, [claro, oscuro, contorno, blanco]);
+
+        // Estira y encoge el cuerpo (como el "squash" de la caída).
+        let esc_y = 1.0 + 0.09 * (t * 12.0).sin();
+        for f in o.iter_mut() {
+            for p in f.puntos.iter_mut() {
+                p.y *= esc_y;
+            }
         }
         o
     }
-
-    /// Una mano con su ojo en la palma: dedos, pulgar, órbita, iris,
-    /// pupila, venitas rojas y párpado.
-    fn mano_con_ojo(&self, o: &mut Vec<Forma>, c: Vec2, lado: f32, idx: f32, e: &Estado, colores: [Color; 4]) {
-        let [claro, oscuro, contorno, blanco] = colores;
-        let t = e.t;
-        let (ancho, alto) = (18.0, 22.0);
-        let (x0, y0) = (c.x - ancho / 2.0, c.y - alto / 2.0);
-
-        // Dedos (se abren en abanico al alzarlas y se cierran sobre la frente).
-        let abanico = 1.0 - 0.6 * e.cubrir;
-        for j in 0..4 {
-            let fj = j as f32;
-            let largo = 8.0 + if j == 1 || j == 2 { 4.0 } else { 0.0 } + (t * 6.0 + fj + idx).sin().round() * e.tension;
-            let dx = x0 + fj * 5.0 - 1.0 + (fj - 1.5) * 1.5 * abanico;
-            bloque(o, dx, y0 - largo, 4.0, largo + 2.0, claro, contorno);
-        }
-        // Mano y pulgar.
-        bloque(o, lado_pulgar_x(x0, lado, ancho), c.y - 2.0, 4.0, 10.0, claro, contorno);
-        bloque(o, x0, y0, ancho, alto, claro, contorno);
-        bloque_simple(o, x0 + ancho - 4.0, y0, 4.0, alto, oscuro);
-        bloque_simple(o, x0, y0 + alto - 4.0, ancho, 4.0, oscuro);
-
-        // Ojo de la palma.
-        let socket = 14.0;
-        let (ex, ey) = (c.x - socket / 2.0, c.y - socket / 2.0 - 1.0);
-        bloque(o, ex, ey, socket, socket, blanco, contorno);
-
-        // Mirada: busca por la habitación; al taparse la cara te mira a ti.
-        let busca = Vec2::new(
-            (t * 1.7 + idx * 2.3).sin() * (t * 0.9 + idx).cos(),
-            (t * 1.3 + idx * 1.1).sin() * 0.6,
-        ) * 2.5;
-        let q = (t * 9.0) as i32;
-        let sacada = Vec2::new(
-            ruido(q + idx as i32 * 13, self.semilla ^ 77),
-            ruido(q + idx as i32 * 29 + 5, self.semilla ^ 77),
-        ) * (0.5 + 1.2 * e.tension);
-        let mirada = lerp2(busca, sacada, e.cubrir);
-        let mirada = Vec2::new(mirada.x.round(), mirada.y.round());
-
-        let (cx, cy) = (c.x, c.y - 1.0);
-        let iris = 8.0;
-        let dilatada = 4.0 + 2.0 * e.tension * e.cubrir;
-        bloque_libre(o, cx - iris / 2.0 + mirada.x, cy - iris / 2.0 + mirada.y, iris, iris, Color::from_rgb(214, 150, 40));
-        bloque_libre(
-            o,
-            cx - dilatada / 2.0 + mirada.x,
-            cy - dilatada / 2.0 + mirada.y,
-            dilatada,
-            dilatada,
-            Color::from_rgb(20, 8, 24),
-        );
-        bloque_libre(o, cx - iris / 2.0 + mirada.x + 1.0, cy - iris / 2.0 + mirada.y + 1.0, 2.0, 2.0, Color::WHITE);
-
-        // Venitas rojas desde los bordes del ojo: aparecen con la histeria.
-        if e.tension > 0.15 {
-            let rojo = Color::from_rgb(200, 36, 40);
-            let n = 1 + (e.tension * 2.0) as i32;
-            for k in 0..n {
-                let vk = k as f32;
-                let y = ey + 2.0 + vk * 4.0 + (idx * 2.0);
-                bloque_libre(o, ex, y, 4.0 + 2.0 * vk, 2.0, rojo);
-                bloque_libre(o, ex + socket - 4.0 - 2.0 * vk, y + 4.0, 4.0 + 2.0 * vk, 2.0, rojo);
-            }
-        }
-
-        // Párpado: parpadeo independiente en cada mano + cierre final.
-        let cierre = onda_parpadeo(t, idx * 0.83, 2.3, 0.22).max(e.ojos_cerrados);
-        if cierre > 0.05 {
-            let tapa = (socket * cierre).round();
-            bloque_libre(o, ex - 1.0, ey - 1.0, socket + 2.0, tapa + 1.0, oscuro);
-            if cierre > 0.9 {
-                bloque_libre(o, ex - 1.0, ey + socket / 2.0 - 2.0, socket + 2.0, 4.0, contorno);
-            } else {
-                bloque_libre(o, ex - 1.0, ey + tapa - 1.0, socket + 2.0, 2.0, contorno);
-            }
-        }
-    }
 }
 
-fn lado_pulgar_x(x0: f32, lado: f32, ancho: f32) -> f32 {
-    if lado < 0.0 {
-        x0 - 6.0
-    } else {
-        x0 + ancho + 2.0
-    }
+/// Lleva las formas locales a la pantalla: centra el cuerpo, escala, gira
+/// `ang` radianes y coloca en `pos`. Con `plano` todas salen de ese color.
+fn transformar(local: &[Forma], pos: Vec2, escala: f32, ang: f32, plano: Option<Color>) -> Vec<Forma> {
+    local
+        .iter()
+        .map(|f| Forma {
+            puntos: f.puntos.iter().map(|p| pos + rotar((*p + Vec2::new(0.0, 9.0)) * escala, ang)).collect(),
+            color: plano.unwrap_or(f.color),
+        })
+        .collect()
 }
 
 /// Brazo pixel-art: celdas de 4 px a lo largo de la polilínea, con contorno
@@ -732,81 +1171,15 @@ fn pintar_celdas(o: &mut Vec<Forma>, celdas: &HashSet<(i32, i32)>, color: Color)
 }
 
 // ---------------------------------------------------------------------------
-// Caleidoscopio: recorte en cuña + espejos
-// ---------------------------------------------------------------------------
-
-/// Recorta cada forma contra la cuña `[a, a + TAU/n]` y la repite `n` veces.
-/// Las copias pares giran; las impares se reflejan, para que las costuras
-/// encajen como en un caleidoscopio real. `giro` rota todo el conjunto.
-fn plegar(escena: &[Forma], n: usize, a: f32, giro: f32, salida: &mut Vec<Forma>) {
-    let zeta = TAU / n as f32;
-    let d0 = Vec2::new(a.cos(), a.sin());
-    let d1 = Vec2::new((a + zeta).cos(), (a + zeta).sin());
-
-    // Transformaciones precalculadas por cuña: (es_reflejo, cos, sen).
-    let mut mapas: Vec<(bool, f32, f32)> = Vec::with_capacity(n);
-    for k in 0..n {
-        if k % 2 == 0 {
-            let d = k as f32 * zeta + giro - a;
-            mapas.push((false, d.cos(), d.sin()));
-        } else {
-            let c = (k as f32 + 1.0) * zeta + giro + a;
-            mapas.push((true, c.cos(), c.sin()));
-        }
-    }
-
-    for forma in escena {
-        let dentro = recortar(&forma.puntos, |p| cruz(d0, p));
-        if dentro.len() < 3 {
-            continue;
-        }
-        let dentro = recortar(&dentro, |p| -cruz(d1, p));
-        if dentro.len() < 3 {
-            continue;
-        }
-        for &(reflejo, co, si) in &mapas {
-            let puntos: Vec<Vec2> = dentro
-                .iter()
-                .map(|p| {
-                    if reflejo {
-                        Vec2::new(co * p.x + si * p.y, si * p.x - co * p.y)
-                    } else {
-                        Vec2::new(co * p.x - si * p.y, si * p.x + co * p.y)
-                    }
-                })
-                .collect();
-            salida.push(Forma { puntos, color: forma.color });
-        }
-    }
-}
-
-/// Sutherland-Hodgman contra un semiplano: se conserva donde `dentro >= 0`.
-fn recortar(poligono: &[Vec2], dentro: impl Fn(Vec2) -> f32) -> Vec<Vec2> {
-    let n = poligono.len();
-    let mut salida = Vec::with_capacity(n + 2);
-    for i in 0..n {
-        let a = poligono[i];
-        let b = poligono[(i + 1) % n];
-        let (da, db) = (dentro(a), dentro(b));
-        if da >= 0.0 {
-            salida.push(a);
-        }
-        if (da >= 0.0) != (db >= 0.0) {
-            let s = da / (da - db);
-            salida.push(a + (b - a) * s);
-        }
-    }
-    salida
-}
-
-// ---------------------------------------------------------------------------
 // Volcado a malla de ggez
 // ---------------------------------------------------------------------------
 
 /// Triangula cada polígono convexo en abanico, siempre con el mismo sentido
-/// de giro (los reflejos del caleidoscopio lo invierten), y lo añade a la malla.
-fn volcar(formas: &[Forma], centro: Vec2, malla: &mut MeshBuilder) -> GameResult {
+/// de giro, y lo añade a la malla. Devuelve cuántos polígonos se añadieron
+/// (si es 0 no hay malla que dibujar).
+fn volcar(formas: &[Forma], centro: Vec2, malla: &mut MeshBuilder) -> GameResult<usize> {
     let mut triangulos: Vec<[f32; 2]> = Vec::with_capacity(24);
+    let mut cuantas = 0;
     for f in formas {
         let n = f.puntos.len();
         if n < 3 || f.color.a <= 0.003 {
@@ -819,18 +1192,15 @@ fn volcar(formas: &[Forma], centro: Vec2, malla: &mut MeshBuilder) -> GameResult
         }
         triangulos.clear();
         for i in 1..n - 1 {
-            let (p0, p1, p2) = if a > 0.0 {
-                (pts[0], pts[i], pts[i + 1])
-            } else {
-                (pts[0], pts[i + 1], pts[i])
-            };
+            let (p0, p1, p2) = if a > 0.0 { (pts[0], pts[i], pts[i + 1]) } else { (pts[0], pts[i + 1], pts[i]) };
             triangulos.push([p0.x, p0.y]);
             triangulos.push([p1.x, p1.y]);
             triangulos.push([p2.x, p2.y]);
         }
         malla.triangles(&triangulos, f.color)?;
+        cuantas += 1;
     }
-    Ok(())
+    Ok(cuantas)
 }
 
 // ---------------------------------------------------------------------------
@@ -851,55 +1221,11 @@ fn rotar(v: Vec2, ang: f32) -> Vec2 {
     Vec2::new(c * v.x - s * v.y, s * v.x + c * v.y)
 }
 
-fn lerp2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
-    a + (b - a) * t
-}
-
-fn rect_rot(c: Vec2, ancho: f32, alto: f32, ang: f32, color: Color) -> Forma {
-    let (hw, hh) = (ancho / 2.0, alto / 2.0);
-    let puntos = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
-        .iter()
-        .map(|&(x, y)| c + rotar(Vec2::new(x, y), ang))
-        .collect();
-    Forma { puntos, color }
-}
-
-fn rect_centrado(c: Vec2, ancho: f32, alto: f32, color: Color) -> Forma {
-    rect_rot(c, ancho, alto, 0.0, color)
-}
-
 fn rect_esquina(x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> Forma {
     Forma {
-        puntos: vec![
-            Vec2::new(x, y),
-            Vec2::new(x + ancho, y),
-            Vec2::new(x + ancho, y + alto),
-            Vec2::new(x, y + alto),
-        ],
+        puntos: vec![Vec2::new(x, y), Vec2::new(x + ancho, y), Vec2::new(x + ancho, y + alto), Vec2::new(x, y + alto)],
         color,
     }
-}
-
-fn circulo(c: Vec2, radio: f32, color: Color, segmentos: usize) -> Forma {
-    let puntos = (0..segmentos)
-        .map(|i| {
-            let a = i as f32 / segmentos as f32 * TAU;
-            c + Vec2::new(a.cos(), a.sin()) * radio
-        })
-        .collect();
-    Forma { puntos, color }
-}
-
-/// Corona circular entre dos radios, hecha de cuadriláteros.
-fn anillo(r0: f32, r1: f32, color: Color, segmentos: usize) -> Vec<Forma> {
-    (0..segmentos)
-        .map(|i| {
-            let a = i as f32 / segmentos as f32 * TAU;
-            let b = (i + 1) as f32 / segmentos as f32 * TAU;
-            let (da, db) = (Vec2::new(a.cos(), a.sin()), Vec2::new(b.cos(), b.sin()));
-            Forma { puntos: vec![da * r0, da * r1, db * r1, db * r0], color }
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -924,23 +1250,12 @@ fn bloque(o: &mut Vec<Forma>, x: f32, y: f32, ancho: f32, alto: f32, color: Colo
     bloque_simple(o, x, y, ancho, alto, color);
 }
 
-/// Sin ajustar a la rejilla: para los detalles finos del ojo (rejilla de 2 px).
-fn bloque_libre(o: &mut Vec<Forma>, x: f32, y: f32, ancho: f32, alto: f32, color: Color) {
-    let f = |v: f32| (v / 2.0).round() * 2.0;
-    o.push(rect_esquina(f(x), f(y), f(ancho).max(2.0), f(alto).max(2.0), color));
-}
-
 // ---------------------------------------------------------------------------
 // Color y utilidades numéricas
 // ---------------------------------------------------------------------------
 
 fn tono(c: Color, factor: f32) -> Color {
-    Color::new(
-        (c.r * factor).clamp(0.0, 1.0),
-        (c.g * factor).clamp(0.0, 1.0),
-        (c.b * factor).clamp(0.0, 1.0),
-        c.a,
-    )
+    Color::new((c.r * factor).clamp(0.0, 1.0), (c.g * factor).clamp(0.0, 1.0), (c.b * factor).clamp(0.0, 1.0), c.a)
 }
 
 fn hsv(h: f32, s: f32, v: f32, a: f32) -> Color {
@@ -957,51 +1272,6 @@ fn hsv(h: f32, s: f32, v: f32, a: f32) -> Color {
         _ => (v, p, q),
     };
     Color::new(r, g, b, a)
-}
-
-fn a_hsv(c: Color) -> (f32, f32, f32) {
-    let max = c.r.max(c.g).max(c.b);
-    let min = c.r.min(c.g).min(c.b);
-    let d = max - min;
-    let h = if d < 1e-6 {
-        0.0
-    } else if max == c.r {
-        ((c.g - c.b) / d).rem_euclid(6.0)
-    } else if max == c.g {
-        (c.b - c.r) / d + 2.0
-    } else {
-        (c.r - c.g) / d + 4.0
-    } / 6.0;
-    (h, if max <= 0.0 { 0.0 } else { d / max }, max)
-}
-
-fn mezcla(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-fn rampa(e0: f32, e1: f32, x: f32) -> f32 {
-    ((x - e0) / (e1 - e0)).clamp(0.0, 1.0)
-}
-
-/// Smoothstep entre `e0` y `e1`.
-fn suave(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = rampa(e0, e1, x);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Frena al final (el lente se abre rápido y se asienta despacio).
-fn ease_salida(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
-/// Pulso de parpadeo 0 -> 1 -> 0 de `duracion` s, cada `ciclo` s.
-fn onda_parpadeo(t: f32, fase: f32, ciclo: f32, duracion: f32) -> f32 {
-    let x = (t + fase).rem_euclid(ciclo) / duracion;
-    if x < 1.0 {
-        (x * PI).sin()
-    } else {
-        0.0
-    }
 }
 
 /// Ruido determinista en `[-1, 1]` a partir de un entero.
@@ -1023,63 +1293,94 @@ fn ruido(n: i32, semilla: u32) -> f32 {
 mod pruebas {
     use super::*;
 
-    #[test]
-    fn el_recorte_deja_los_puntos_dentro_de_la_cuna() {
-        let cuadrado = rect_centrado(Vec2::new(0.0, -100.0), 300.0, 300.0, Color::WHITE);
-        let zeta = TAU / 8.0;
-        let a = -PI / 2.0 - zeta / 2.0;
-        let (d0, d1) = (Vec2::new(a.cos(), a.sin()), Vec2::new((a + zeta).cos(), (a + zeta).sin()));
-        let r = recortar(&cuadrado.puntos, |p| cruz(d0, p));
-        let r = recortar(&r, |p| -cruz(d1, p));
-        assert!(r.len() >= 3);
-        for p in r {
-            assert!(cruz(d0, p) >= -1e-3 && cruz(d1, p) <= 1e-3, "{p:?} fuera de la cuña");
-        }
-    }
-
-    #[test]
-    fn plegar_genera_n_copias() {
-        let f = rect_centrado(Vec2::new(0.0, -150.0), 20.0, 20.0, Color::WHITE);
-        let mut salida = Vec::new();
-        plegar(&[f], 8, -PI / 2.0 - PI / 8.0, 0.0, &mut salida);
-        assert_eq!(salida.len(), 8);
-    }
-
-    #[test]
-    fn todas_las_fases_generan_geometria_finita() {
-        let mut anim = AnimacionCaleidoscopio::nueva(42, Color::from_rgb(120, 80, 200));
-        let mut t = 0.0;
-        while t <= DURACION_S {
-            anim.t = t;
-            let formas = anim.geometria();
-            assert!(!formas.is_empty(), "t = {t}");
-            for f in &formas {
-                assert!(f.puntos.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "t = {t}");
-            }
-            t += 0.25;
+    fn simular(anim: &mut AnimacionCaleidoscopio, segundos: f32) {
+        for _ in 0..((segundos * 60.0) as usize) {
+            anim.actualizar(1.0 / 60.0);
         }
     }
 
     #[test]
     fn termina_y_con_bucle_no_termina() {
         let mut anim = AnimacionCaleidoscopio::nueva(1, Color::WHITE);
-        for _ in 0..((DURACION_S * 60.0) as usize + 2) {
-            anim.actualizar(1.0 / 60.0);
-        }
+        simular(&mut anim, DURACION_S + 0.1);
         assert!(anim.terminada());
+        assert_eq!(anim.progreso(), 1.0);
         let mut bucle = AnimacionCaleidoscopio::nueva(1, Color::WHITE).con_bucle(true);
-        for _ in 0..((DURACION_S * 120.0) as usize) {
-            bucle.actualizar(1.0 / 60.0);
-        }
+        simular(&mut bucle, DURACION_S * 2.0);
         assert!(!bucle.terminada());
         assert!(bucle.tiempo() < DURACION_S);
     }
 
     #[test]
-    fn color_a_hsv_y_vuelta() {
-        let c = Color::from_rgb(200, 60, 90);
-        let (h, s, v) = a_hsv(c);
-        let r = hsv(h, s, v, 1.0);
-        assert!((r.r - c.r).abs() < 1e-3 && (r.g - c.g).abs() < 1e-3 && (r.b - c.b).abs() < 1e-3);
+    fn la_paleta_tiene_256_colores_y_separadores() {
+        for t in TEMAS.iter() {
+            let p = crear_paleta(t.colores, t.separador);
+            assert_eq!(p.len(), 256);
+            assert_eq!(p[0], t.separador);
+        }
+    }
+
+    #[test]
+    fn el_mapa_del_tunel_cubre_toda_la_paleta() {
+        let m = crear_mapa(66, 40, 0);
+        assert_eq!(m.len(), 66 * 40);
+        assert!(m.iter().min().unwrap() < &16 && m.iter().max().unwrap() > &240);
+    }
+
+    #[test]
+    fn el_personaje_acaba_tragado_por_el_vortice() {
+        let anim = AnimacionCaleidoscopio::nueva(3, Color::from_rgb(90, 170, 255));
+        let (ancho, alto) = (960.0, 720.0);
+        let inicio = anim.inicio(ancho, alto);
+        let ini = anim.pose_en(0.0, ancho, alto, inicio).unwrap();
+        assert!((ini.x - inicio.x).abs() < 1e-3 && (ini.escala - 1.0).abs() < 1e-3);
+        assert!(anim.pose_en(DURACION_CAIDA - 0.01, ancho, alto, inicio).unwrap().escala < 0.05);
+        assert!(anim.pose_en(DURACION_CAIDA + 0.01, ancho, alto, inicio).is_none());
+    }
+
+    #[test]
+    fn todos_los_fotogramas_son_finitos_y_del_tamano_correcto() {
+        let mut anim = AnimacionCaleidoscopio::nueva(42, Color::from_rgb(120, 80, 200));
+        let (ancho, alto) = (960.0, 720.0);
+        let g = geometria(ancho, alto);
+        let cache = Cache::nuevo(g.ww, g.hh);
+        for _ in 0..((DURACION_S * 60.0) as usize + 2) {
+            anim.actualizar(1.0 / 60.0);
+            let rgba = anim.rgba(&cache, &g, ancho, alto);
+            assert_eq!(rgba.len(), (g.ww * g.hh * 4) as usize);
+            for f in anim.formas_personaje(&g, ancho, alto) {
+                assert!(f.puntos.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn con_iris_de_entrada_el_primer_fotograma_deja_ver_el_mundo() {
+        let anim = AnimacionCaleidoscopio::nueva(9, Color::WHITE);
+        let (ancho, alto) = (960.0, 720.0);
+        let g = geometria(ancho, alto);
+        let cache = Cache::nuevo(g.ww, g.hh);
+        let rgba = anim.rgba(&cache, &g, ancho, alto);
+        let transparentes = rgba.chunks(4).filter(|p| p[3] == 0).count();
+        assert!(transparentes > rgba.len() / 8, "el iris debería estar casi cerrado");
+        let sin = AnimacionCaleidoscopio::nueva(9, Color::WHITE).con_captura(false);
+        assert!(sin.rgba(&cache, &g, ancho, alto).chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn el_cierre_final_deja_la_pantalla_negra() {
+        let mut anim = AnimacionCaleidoscopio::nueva(5, Color::WHITE).con_captura(false);
+        simular(&mut anim, DURACION_S);
+        let (ancho, alto) = (960.0, 720.0);
+        let g = geometria(ancho, alto);
+        let cache = Cache::nuevo(g.ww, g.hh);
+        let rgba = anim.rgba(&cache, &g, ancho, alto);
+        assert!(rgba.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0));
+    }
+
+    #[test]
+    fn color_a_hsv_da_los_primarios() {
+        assert_eq!(hsv_rgb(0.0, 1.0, 1.0), [255, 0, 0]);
+        assert_eq!(hsv_rgb(1.0 / 3.0, 1.0, 1.0)[1], 255);
     }
 }

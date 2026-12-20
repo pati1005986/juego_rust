@@ -1164,7 +1164,10 @@ impl Jugador {
         let direccion = self.direccion as f32;
         let rotacion = self.inclinacion * 0.035 + self.angulo_giro.to_radians() * direccion;
         let pie_y = self.rect.abajo() as f32;
-        let destino = Vec2::new(self.rect.centro_x() as f32, pie_y - Self::MEDIO_ALTO * sy) + desplazamiento;
+        let destino = Vec2::new(
+            ((self.rect.centro_x() as f32 + desplazamiento.x) / 4.0).round() * 4.0,
+            ((pie_y - Self::MEDIO_ALTO * sy + desplazamiento.y) / 4.0).round() * 4.0,
+        );
         lienzo.draw(
             &cuerpo,
             DrawParam::new()

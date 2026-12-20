@@ -249,6 +249,18 @@ pub fn mezclar(a: Color, b: Color, factor: f32) -> Color {
     )
 }
 
+/// Alinea una figura a la grilla común de 4 píxeles usada por personajes,
+/// enemigos y plataformas.
+pub fn rect_pixel(x: f32, y: f32, ancho: f32, alto: f32) -> graphics::Rect {
+    const PIXEL: f32 = 4.0;
+    graphics::Rect::new(
+        (x / PIXEL).round() * PIXEL,
+        (y / PIXEL).round() * PIXEL,
+        (ancho / PIXEL).round().max(1.0) * PIXEL,
+        (alto / PIXEL).round().max(1.0) * PIXEL,
+    )
+}
+
 /// Mezcla un color con su gris de luminancia (`factor` 0 = color pleno,
 /// 1 = gris total). Sustituye a `escala_grises` de la versión Pygame:
 /// en vez de desaturar la superficie completa cada fotograma, cada objeto
@@ -530,61 +542,31 @@ impl Plataforma {
             graphics::Rect::new(x + 4.0, y + alto_v, ancho_v - 8.0, 4.0),
             Color::new(0.0, 0.0, 0.0, 0.25),
         )?;
-        // Cuerpo redondeado estilo caricatura: esquinas suaves y contorno fino.
-        let radio = (alto_v * 0.24).clamp(5.0, 9.0);
-        let grosor = 2.0;
-
+        // Plataforma de bloques: contorno oscuro, esquinas escalonadas y
+        // relleno plano. Toda la silueta usa la grilla de 4 px.
+        let marco = rect_pixel(x - 4.0, y - 4.0, ancho_v + 8.0, alto_v + 8.0);
+        malla.rectangle(DrawMode::fill(), marco, contorno)?;
         malla.rectangle(
             DrawMode::fill(),
-            graphics::Rect::new(x - grosor + radio, y - grosor,
-                (ancho_v + grosor * 2.0 - radio * 2.0).max(1.0),
-                alto_v + grosor * 2.0),
-            contorno,
-        )?;
-        malla.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(x - grosor, y - grosor + radio,
-                ancho_v + grosor * 2.0,
-                (alto_v + grosor * 2.0 - radio * 2.0).max(1.0)),
-            contorno,
-        )?;
-        for (cx, cy) in [
-            (x - grosor + radio, y - grosor + radio),
-            (x + ancho_v + grosor - radio, y - grosor + radio),
-            (x - grosor + radio, y + alto_v + grosor - radio),
-            (x + ancho_v + grosor - radio, y + alto_v + grosor - radio),
-        ] {
-            malla.circle(DrawMode::fill(), Vec2::new(cx, cy), radio, 12.0, contorno)?;
-        }
-
-        let radio_interno = (radio - grosor).max(3.0);
-        malla.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(x + radio_interno, y,
-                (ancho_v - radio_interno * 2.0).max(1.0), alto_v),
+            rect_pixel(x, y, ancho_v, alto_v),
             base,
         )?;
         malla.rectangle(
             DrawMode::fill(),
-            graphics::Rect::new(x, y + radio_interno,
-                ancho_v, (alto_v - radio_interno * 2.0).max(1.0)),
-            base,
+            rect_pixel(x + 4.0, y - 4.0, (ancho_v - 8.0).max(4.0), 4.0),
+            contorno,
         )?;
-        for (cx, cy) in [
-            (x + radio_interno, y + radio_interno),
-            (x + ancho_v - radio_interno, y + radio_interno),
-            (x + radio_interno, y + alto_v - radio_interno),
-            (x + ancho_v - radio_interno, y + alto_v - radio_interno),
-        ] {
-            malla.circle(DrawMode::fill(), Vec2::new(cx, cy), radio_interno, 12.0, base)?;
-        }
+        malla.rectangle(
+            DrawMode::fill(),
+            rect_pixel(x + 4.0, y + alto_v, (ancho_v - 8.0).max(4.0), 4.0),
+            contorno,
+        )?;
         self.dibujar_textura_granulada(
             malla,
             x,
             y,
             ancho_v,
             alto_v,
-            radio_interno,
             base,
             sombra,
             acento,
@@ -629,109 +611,41 @@ impl Plataforma {
         y: f32,
         ancho: f32,
         alto: f32,
-        radio: f32,
         base: Color,
         sombra: Color,
         acento: Color,
         gris: f32,
     ) -> GameResult {
         let negro = desaturar(Color::new(0.025, 0.018, 0.035, 1.0), gris);
-        let izquierda = x + radio * 0.35;
-        let derecha = x + ancho - radio * 0.35;
-        let arriba = y + 3.0;
-        let abajo = y + alto - 3.0;
-
-        // Bandas finas dan un degradado vertical continuo. La textura usa una
-        // semilla estable por posición, por lo que no parpadea al mover el nivel.
         let mut fila = 0;
-        let mut py = arriba;
-        while py < abajo {
-            let t = ((py - y) / alto.max(1.0)).clamp(0.0, 1.0);
-            let semilla = semilla_granulada(
-                self.rect.x,
-                self.rect.y,
-                0,
-                fila,
-            );
-            let variacion = aleatorio_granulado(semilla);
-            let profundidad = (t * 0.58 + variacion * 0.12).clamp(0.04, 0.72);
-            let mut tono_banda = mezclar(base, negro, profundidad);
-            if variacion > 0.76 {
-                tono_banda = mezclar(tono_banda, acento, 0.12 + variacion * 0.16);
-            }
-            let alto_banda = ((abajo - py).min(3.0)).max(1.0);
+        let mut py = y + 4.0;
+        while py < y + alto - 4.0 {
+            let profundidad = (fila as f32 * 0.14).clamp(0.08, 0.42);
+            let banda = mezclar(base, negro, profundidad);
             malla.rectangle(
                 DrawMode::fill(),
-                graphics::Rect::new(izquierda, py, (derecha - izquierda).max(1.0), alto_banda),
-                con_alfa(desaturar(tono_banda, gris), 0.92),
+                rect_pixel(x + 4.0, py, (ancho - 8.0).max(4.0), 4.0),
+                desaturar(banda, gris),
             )?;
-            py += 3.0;
-            fila += 1;
-        }
-
-        // Granos irregulares y vetas cortas dentro del cuerpo redondeado.
-        let semilla_base = semilla_granulada(self.rect.x, self.rect.y, 31, 17);
-        let mut cy = y + 5.0;
-        let mut fila = 0;
-        while cy < y + alto - 4.0 {
-            let mut cx = x + 6.0;
+            let semilla = semilla_granulada(self.rect.x, self.rect.y, fila, 7);
             let mut columna = 0;
-            while cx < x + ancho - 5.0 {
-                let semilla = semilla_base
-                    ^ semilla_granulada(
-                        self.rect.x,
-                        self.rect.y,
-                        columna,
-                        fila,
-                    );
-                let n1 = aleatorio_granulado(semilla);
-                let n2 = aleatorio_granulado(semilla.rotate_left(7));
-                let n3 = aleatorio_granulado(semilla.rotate_left(13));
-
-                if n1 > 0.48 {
-                    let px = cx + n2 * 3.0;
-                    let py = cy + n3 * 2.5;
-                    let esquinas = [
-                        (x + radio, y + radio),
-                        (x + ancho - radio, y + radio),
-                        (x + radio, y + alto - radio),
-                        (x + ancho - radio, y + alto - radio),
-                    ];
-                    let mut fuera = false;
-                    for (centro_x, centro_y) in esquinas {
-                        let cerca_horizontal = (px - centro_x).abs() < radio;
-                        let cerca_vertical = (py - centro_y).abs() < radio;
-                        if cerca_horizontal
-                            && cerca_vertical
-                            && ((px - centro_x).powi(2) + (py - centro_y).powi(2)).sqrt()
-                                > radio
-                        {
-                            fuera = true;
-                        }
-                    }
-                    let dentro_esquina = !fuera;
-                    if dentro_esquina {
-                        let t = ((py - y) / alto.max(1.0)).clamp(0.0, 1.0);
-                        let profundidad = (0.24 + t * 0.48 + n2 * 0.18).clamp(0.12, 0.82);
-                        let mut color_grano = mezclar(sombra, negro, profundidad);
-                        if n3 > 0.72 {
-                            color_grano = mezclar(acento, negro, 0.42 + n1 * 0.28);
-                        }
-                        let tam = if n2 > 0.82 { 2.6 } else { 1.2 };
-                        malla.rectangle(
-                            DrawMode::fill(),
-                            graphics::Rect::new(px, py, tam, if n3 > 0.66 { 2.0 } else { 1.0 }),
-                            con_alfa(desaturar(color_grano, gris), 0.48 + n1 * 0.42),
-                        )?;
-                    }
+            let mut px = x + 8.0;
+            while px < x + ancho - 8.0 {
+                let ruido = aleatorio_granulado(semilla ^ (columna as u32 * 0x9E3779B9));
+                if ruido > 0.68 {
+                    let color = if ruido > 0.86 { acento } else { sombra };
+                    malla.rectangle(
+                        DrawMode::fill(),
+                        rect_pixel(px, py + 1.0, 4.0, 2.0),
+                        con_alfa(desaturar(color, gris), 0.72),
+                    )?;
                 }
-                cx += 6.0;
+                px += 8.0;
                 columna += 1;
             }
-            cy += 4.5;
+            py += 8.0;
             fila += 1;
         }
-
         Ok(())
     }
 
@@ -768,20 +682,15 @@ impl Plataforma {
         let dientes = 8;
         for i in 0..dientes {
             let dx = centro_x - abertura / 2.0 + (i as f32 + 0.5) * abertura / dientes as f32;
-            malla.polygon(
+            malla.rectangle(
                 DrawMode::fill(),
-                &[
-                    Vec2::new(dx - 2.5, y + 2.0),
-                    Vec2::new(dx + 2.5, y + 2.0),
-                    Vec2::new(dx, y + 2.0 + 5.0 * progreso),
-                ],
+                rect_pixel(dx - 2.0, y + 4.0, 4.0, (4.0 * progreso).max(4.0)),
                 Color::from_rgb(240, 236, 228),
-            )
-            .ok();
+            )?;
         }
         let ojo = Color::new(1.0, 0.2, 0.15, progreso);
-        malla.circle(DrawMode::fill(), Vec2::new(centro_x - 9.0, y - 6.0), 2.5, 0.4, ojo)?;
-        malla.circle(DrawMode::fill(), Vec2::new(centro_x + 9.0, y - 6.0), 2.5, 0.4, ojo)?;
+        malla.rectangle(DrawMode::fill(), rect_pixel(centro_x - 12.0, y - 8.0, 4.0, 4.0), ojo)?;
+        malla.rectangle(DrawMode::fill(), rect_pixel(centro_x + 8.0, y - 8.0, 4.0, 4.0), ojo)?;
         Ok(())
     }
 }

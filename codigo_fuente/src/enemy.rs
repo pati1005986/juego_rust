@@ -820,11 +820,10 @@ impl EntidadGris {
         // Halo de amenaza: late más rápido cuanto más cerca está el jugador.
         if alerta > 0.05 && !self.derrotado {
             let pulso = 0.5 + 0.5 * (tiempo * (4.0 + 6.0 * alerta)).sin();
-            malla.circle(
+            let tamano = ((40.0 + 8.0 * pulso) / 4.0).round() * 4.0;
+            malla.rectangle(
                 DrawMode::fill(),
-                Vec2::new(cx, self.rect.centro_y() as f32),
-                34.0 + 6.0 * pulso,
-                1.0,
+                rect_pixel(cx - tamano / 2.0, self.rect.centro_y() as f32 - tamano / 2.0, tamano, tamano),
                 Color::new(0.85, 0.85, 0.85, 0.10 * alerta),
             )?;
         }
@@ -839,6 +838,7 @@ impl EntidadGris {
         cx += ((tiempo * 31.0 + self.fase).sin() * 0.65
             + (tiempo * 47.0 + self.fase * 1.7).sin() * 0.35)
             * temblor;
+        cx = (cx / 4.0).round() * 4.0;
 
         // Anticipación: se agacha; al saltar se estira; al caer se aplasta.
         let agache = if self.cuadros_anticipacion > 0 {
@@ -1526,11 +1526,10 @@ impl Entidad {
             Entidad::Perseguidor(p) if p.activa => {
                 // Halo sepia alrededor del clon.
                 let mut malla = MeshBuilder::new();
-                malla.circle(
+                let centro = p.clon.rect.centro() + desplazamiento;
+                malla.rectangle(
                     DrawMode::fill(),
-                    p.clon.rect.centro() + desplazamiento,
-                    46.0,
-                    1.0,
+                    rect_pixel(centro.x - 48.0, centro.y - 48.0, 96.0, 96.0),
                     con_alfa(desaturar(Color::from_rgb(156, 112, 66), gris), 0.16 * p.clon.opacidad),
                 )?;
                 lienzo.draw(&graphics::Mesh::from_data(ctx, malla.build()), graphics::DrawParam::new());
