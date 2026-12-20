@@ -346,7 +346,8 @@ impl Jugador {
             }
         }
         // El doble salto conserva su bonus de control sobre el aire base.
-        self.acel_aire_doble_salto = self.acel_aire + (Self::ACEL_AIRE_DOBLE_SALTO - Self::ACEL_AIRE);
+        self.acel_aire_doble_salto =
+            self.acel_aire + (Self::ACEL_AIRE_DOBLE_SALTO - Self::ACEL_AIRE);
     }
 
     /// Expresión según el nivel (paranoia, desesperación, cansancio).
@@ -432,7 +433,12 @@ impl Jugador {
     // ------------------------------------------------------------------
 
     /// Un paso de física de 1/60 s: entrada -> velocidad -> colisiones.
-    pub fn mover(&mut self, plataformas: &[Plataforma], entrada: EntradaJugador, rng: &mut impl Rng) {
+    pub fn mover(
+        &mut self,
+        plataformas: &[Plataforma],
+        entrada: EntradaJugador,
+        rng: &mut impl Rng,
+    ) {
         self.reloj_ms += MS_POR_PASO;
         if self.muriendo {
             self.actualizar_particulas();
@@ -477,7 +483,7 @@ impl Jugador {
             self.agachado = false;
         }
         let objetivo_agachado = if self.agachado { 1.0 } else { 0.0 };
-        self.agachado_animacion = interpolar(self.agachado_animacion, objetivo_agachado, 0.28);
+        self.agachado_animacion = if objetivo_agachado == 0.0 { 0.0 } else { 1.0 };
 
         // --- Movimiento horizontal con inercia ---
         let dir_input: i32 = if entrada.derecha {
@@ -493,34 +499,59 @@ impl Jugador {
         }
 
         if en_dash {
-            let factor_dash = if self.potenciador_infinito { Self::FACTOR_DASH_POTENCIADO } else { 1.0 };
+            let factor_dash = if self.potenciador_infinito {
+                Self::FACTOR_DASH_POTENCIADO
+            } else {
+                1.0
+            };
             self.vel_x = self.dash_direccion as f32 * Self::DASH_VELOCIDAD * factor_dash;
             self.vel_y = 0.0;
             self.dash_restante -= 1;
             if self.rastro.len() < 12 {
-                self.rastro.push(Rastro { rect: self.rect, vida: Self::RASTRO_FRAMES });
+                self.rastro.push(Rastro {
+                    rect: self.rect,
+                    vida: Self::RASTRO_FRAMES,
+                });
             }
             if self.dash_restante == 0 {
                 // Sale del dash conservando algo de impulso.
-                let factor_velocidad =
-                    if self.potenciador_infinito { Self::FACTOR_VELOCIDAD_POTENCIADA } else { 1.0 };
+                let factor_velocidad = if self.potenciador_infinito {
+                    Self::FACTOR_VELOCIDAD_POTENCIADA
+                } else {
+                    1.0
+                };
                 self.vel_x = self.dash_direccion as f32 * self.velocidad * 1.3 * factor_velocidad;
                 let factor = if self.potenciador_infinito { 0.65 } else { 1.0 };
                 self.dash_enfriamiento = (Self::DASH_ENFRIAMIENTO as f32 * factor).round() as i32;
             }
         } else {
-            let factor_peso = if self.pesado { Self::FACTOR_PESO_MOVIMIENTO } else { 1.0 };
-            let factor_velocidad =
-                if self.potenciador_infinito { Self::FACTOR_VELOCIDAD_POTENCIADA } else { 1.0 };
+            let factor_peso = if self.pesado {
+                Self::FACTOR_PESO_MOVIMIENTO
+            } else {
+                1.0
+            };
+            let factor_velocidad = if self.potenciador_infinito {
+                Self::FACTOR_VELOCIDAD_POTENCIADA
+            } else {
+                1.0
+            };
             let vel_max = self.velocidad
-                * if self.agachado { Self::VEL_AGACHADO } else { 1.0 }
+                * if self.agachado {
+                    Self::VEL_AGACHADO
+                } else {
+                    1.0
+                }
                 * factor_peso
                 * factor_velocidad;
             let (mut aceleracion, mut friccion) = if self.en_suelo {
                 self.doble_salto_activo = false;
                 (self.acel_suelo, self.friccion_suelo)
             } else {
-                let acel = if self.doble_salto_activo { self.acel_aire_doble_salto } else { self.acel_aire };
+                let acel = if self.doble_salto_activo {
+                    self.acel_aire_doble_salto
+                } else {
+                    self.acel_aire
+                };
                 (acel, self.friccion_aire)
             };
             aceleracion *= factor_peso;
@@ -539,8 +570,9 @@ impl Jugador {
             if self.deriva > 0.0 && (dir_input != 0 || !self.en_suelo) {
                 self.frames_deriva += 1;
                 let t = self.frames_deriva as f32;
-                let onda =
-                    ((t * 0.11 + self.fase_deriva).sin() + 0.7 * (t * 0.047 + 1.3 * self.fase_deriva).sin()) / 1.7;
+                let onda = ((t * 0.11 + self.fase_deriva).sin()
+                    + 0.7 * (t * 0.047 + 1.3 * self.fase_deriva).sin())
+                    / 1.7;
                 self.vel_x += onda * self.deriva;
             }
         }
@@ -548,7 +580,9 @@ impl Jugador {
         // Salto "guardado" en el buffer: se ejecuta en cuanto es válido.
         if self.buffer_salto_restante > 0 {
             let salto_de_suelo = self.en_suelo || self.coyote_restante > 0;
-            if salto_de_suelo || (self.saltos_restantes > 0 && !self.aterrizaje_inminente(plataformas)) {
+            if salto_de_suelo
+                || (self.saltos_restantes > 0 && !self.aterrizaje_inminente(plataformas))
+            {
                 self.saltar(rng);
                 self.salto_sostenido = !self.tecla_salto_soltada;
                 self.buffer_salto_restante = 0;
@@ -713,7 +747,11 @@ impl Jugador {
         if caminando {
             self.tiempo_animacion += 0.20 * intensidad.max(0.6) * energia;
         }
-        self.amplitud_paso = interpolar(self.amplitud_paso, if caminando { intensidad } else { 0.0 }, 0.25);
+        self.amplitud_paso = interpolar(
+            self.amplitud_paso,
+            if caminando { intensidad } else { 0.0 },
+            0.25,
+        );
         self.pose_aire = interpolar(self.pose_aire, if self.en_suelo { 0.0 } else { 1.0 }, 0.30);
 
         let objetivo_balanceo = if caminando {
@@ -721,14 +759,23 @@ impl Jugador {
         } else {
             0.0
         };
-        self.balanceo = interpolar(self.balanceo, objetivo_balanceo, 0.22);
+        self.balanceo = alinear_pixel(
+            if caminando {
+                let objetivo = (objetivo_balanceo / 4.0).round() * 4.0;
+                objetivo
+            } else {
+                0.0
+            },
+            0.0,
+        );
         let objetivo_bob = if caminando {
             self.tiempo_animacion.sin().abs() * 3.0 * self.amplitud_paso * energia
         } else {
             0.0
         };
-        self.bob = interpolar(self.bob, objetivo_bob, 0.22);
-        self.bob_cabeza = interpolar(self.bob_cabeza, self.bob, 0.14);
+        self.bob = ((objetivo_bob / 4.0).round() * 4.0).clamp(0.0, 4.0);
+        self.bob_cabeza =
+            ((self.bob_cabeza + (self.bob - self.bob_cabeza) * 0.5) / 4.0).round() * 4.0;
 
         let objetivo_inclinacion = if en_dash {
             9.0 * self.dash_direccion as f32
@@ -744,9 +791,9 @@ impl Jugador {
         } else {
             0.0
         };
-        self.inclinacion = interpolar(self.inclinacion, objetivo_inclinacion, 0.15);
+        self.inclinacion = ((objetivo_inclinacion / 4.0).round() * 4.0).clamp(-8.0, 8.0);
         let objetivo_retraso = (-self.acel_x_suave * 3.0).clamp(-8.0, 8.0);
-        self.cabeza_retraso = interpolar(self.cabeza_retraso, objetivo_retraso, 0.2);
+        self.cabeza_retraso = ((objetivo_retraso / 4.0).round() * 4.0).clamp(-8.0, 8.0);
 
         if self.direccion != self.direccion_previa {
             self.direccion_previa = self.direccion;
@@ -754,15 +801,30 @@ impl Jugador {
         } else if self.giro_frames > 0 {
             self.giro_frames -= 1;
         }
-        self.tiempo_idle = if !caminando && self.en_suelo { self.tiempo_idle + 0.05 } else { 0.0 };
+        self.tiempo_idle = if !caminando && self.en_suelo {
+            self.tiempo_idle + 0.05
+        } else {
+            0.0
+        };
 
         // Rebote elástico al aterrizar, proporcional al impacto.
         if aterrizando_ahora {
             let fuerza = ((impacto - 4.0) / 12.0).clamp(0.0, 1.0);
             self.compresion_aterrizaje = 0.88 - 0.14 * fuerza;
             self.aterrizaje_ms = Some(ahora);
-            let (cx, abajo, ancho) = (self.rect.centro_x() as f32, self.rect.abajo() as f32, self.rect.ancho as f32);
-            self.emitir_particulas(rng, 5 + (fuerza * 8.0) as usize, cx, abajo, ancho * 0.5, 0.0);
+            let (cx, abajo, ancho) = (
+                self.rect.centro_x() as f32,
+                self.rect.abajo() as f32,
+                self.rect.ancho as f32,
+            );
+            self.emitir_particulas(
+                rng,
+                5 + (fuerza * 8.0) as usize,
+                cx,
+                abajo,
+                ancho * 0.5,
+                0.0,
+            );
             self.sonar(Sonido::Aterrizaje);
             if let Some(indice) = self.plataforma_actual {
                 self.aterrizaje_reciente = Some((indice, impacto / 10.0));
@@ -811,7 +873,7 @@ impl Jugador {
         } else {
             1.0 + self.tiempo_idle.sin() * 0.015
         };
-        self.escala_y = interpolar(self.escala_y, self.escala_y_objetivo, 0.35);
+        self.escala_y = (self.escala_y_objetivo / 0.05).round() * 0.05;
 
         if !caminando && self.amplitud_paso < 0.03 {
             self.tiempo_animacion = 0.0;
@@ -890,7 +952,8 @@ impl Jugador {
         }
         match self.superficie_bajo_los_pies(plataformas) {
             Some(suelo_y) => {
-                (suelo_y - self.rect.abajo()) as f32 <= self.vel_y * self.buffer_salto_restante as f32
+                (suelo_y - self.rect.abajo()) as f32
+                    <= self.vel_y * self.buffer_salto_restante as f32
             }
             None => false,
         }
@@ -900,15 +963,19 @@ impl Jugador {
     fn esquivar_esquina(&mut self, hitbox: &Rectangulo, plataformas: &[Plataforma]) -> bool {
         let solape_izq = self.rect.derecha() - hitbox.izquierda();
         let solape_der = hitbox.derecha() - self.rect.izquierda();
-        let desplazamiento = if 0 < solape_izq && solape_izq <= Self::AJUSTE_ESQUINA && solape_izq <= solape_der {
-            -solape_izq
-        } else if 0 < solape_der && solape_der <= Self::AJUSTE_ESQUINA {
-            solape_der
-        } else {
-            return false;
-        };
+        let desplazamiento =
+            if 0 < solape_izq && solape_izq <= Self::AJUSTE_ESQUINA && solape_izq <= solape_der {
+                -solape_izq
+            } else if 0 < solape_der && solape_der <= Self::AJUSTE_ESQUINA {
+                solape_der
+            } else {
+                return false;
+            };
         let candidato = self.rect.desplazado(desplazamiento, 0);
-        if plataformas.iter().any(|p| candidato.colisiona(&p.rect_colision())) {
+        if plataformas
+            .iter()
+            .any(|p| candidato.colisiona(&p.rect_colision()))
+        {
             return false;
         }
         self.rect.x = candidato.x;
@@ -925,7 +992,9 @@ impl Jugador {
         let mut de_pie = self.rect;
         de_pie.alto = self.altura_normal;
         de_pie.fijar_abajo(self.rect.abajo());
-        !plataformas.iter().any(|p| de_pie.colisiona(&p.rect_colision()))
+        !plataformas
+            .iter()
+            .any(|p| de_pie.colisiona(&p.rect_colision()))
     }
 
     /// Altura máxima del salto completo con doble salto (simulación exacta
@@ -942,7 +1011,11 @@ impl Jugador {
             let mut velocidad_doble = Self::FUERZA_SALTO as f64 * Self::FACTOR_DOBLE_SALTO as f64;
             let mut altura_doble = posicion_doble;
             for _ in 0..120 {
-                let g = if velocidad_doble > 0.0 { gravedad * factor_caida } else { gravedad };
+                let g = if velocidad_doble > 0.0 {
+                    gravedad * factor_caida
+                } else {
+                    gravedad
+                };
                 velocidad_doble = (velocidad_doble + g).min(vel_max);
                 posicion_doble += velocidad_doble;
                 altura_doble = altura_doble.min(posicion_doble);
@@ -951,7 +1024,11 @@ impl Jugador {
                 }
             }
             altura_maxima = altura_maxima.max(-altura_doble);
-            let g = if velocidad > 0.0 { gravedad * factor_caida } else { gravedad };
+            let g = if velocidad > 0.0 {
+                gravedad * factor_caida
+            } else {
+                gravedad
+            };
             velocidad = (velocidad + g).min(vel_max);
             posicion += velocidad;
             if posicion >= 0.0 && velocidad > 0.0 {
@@ -970,7 +1047,11 @@ impl Jugador {
         if self.pesado {
             fuerza_salto *= Self::FACTOR_PESO_SALTO;
         }
-        let (cx, abajo, ancho) = (self.rect.centro_x() as f32, self.rect.abajo() as f32, self.rect.ancho as f32);
+        let (cx, abajo, ancho) = (
+            self.rect.centro_x() as f32,
+            self.rect.abajo() as f32,
+            self.rect.ancho as f32,
+        );
         if self.en_suelo || self.coyote_restante > 0 {
             self.escala_y = 0.82;
             self.vel_y = fuerza_salto;
@@ -1015,7 +1096,11 @@ impl Jugador {
             return;
         }
         self.dashes_disponibles -= 1;
-        let factor = if self.potenciador_infinito { Self::FACTOR_DASH_POTENCIADO } else { 1.0 };
+        let factor = if self.potenciador_infinito {
+            Self::FACTOR_DASH_POTENCIADO
+        } else {
+            1.0
+        };
         self.dash_restante = (Self::DASH_FRAMES as f32 * factor).round() as i32;
         self.dash_ejecutado_este_frame = true;
         self.dash_direccion = self.direccion;
@@ -1126,16 +1211,22 @@ impl Jugador {
         let (base, oscuro, claro, _) = self.paleta(gris);
         for rastro in &self.rastro {
             let alfa = rastro.vida as f32 / Self::RASTRO_FRAMES as f32 * 0.35 * self.opacidad;
-            malla.rectangle(DrawMode::fill(), rastro.rect.a_ggez(), con_alfa(claro, alfa))?;
+            malla.rectangle(
+                DrawMode::fill(),
+                rastro.rect.a_ggez(),
+                con_alfa(claro, alfa),
+            )?;
         }
         for p in &self.particulas {
             let factor = p.vida as f32 / Self::VIDA_PARTICULA as f32;
             let tam = (p.tam * factor).max(1.0);
             let color = if factor > 0.5 { claro } else { oscuro };
             let color = mezclar_polvo(color, base);
+            let px = ((p.x - tam / 2.0) / TAMANO_PIXEL).round() * TAMANO_PIXEL;
+            let py = ((p.y - tam / 2.0) / TAMANO_PIXEL).round() * TAMANO_PIXEL;
             malla.rectangle(
                 DrawMode::fill(),
-                graphics::Rect::new(p.x - tam / 2.0, p.y - tam / 2.0, tam, tam),
+                graphics::Rect::new(px, py, dimension_pixel(tam), dimension_pixel(tam)),
                 con_alfa(color, self.opacidad),
             )?;
         }
@@ -1146,17 +1237,26 @@ impl Jugador {
     /// (origen en el centro del cuerpo de pie, mirando a la derecha) y el
     /// squash & stretch, el giro del doble salto, la inclinación y el sentido
     /// se aplican de una vez con la transformación de `DrawParam`.
-    pub fn dibujar(&self, ctx: &mut Context, lienzo: &mut Canvas, desplazamiento: Vec2, gris: f32) -> GameResult {
+    pub fn dibujar(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        desplazamiento: Vec2,
+        gris: f32,
+    ) -> GameResult {
         let mut malla = MeshBuilder::new();
         self.construir_cuerpo(&mut malla, gris)?;
         let cuerpo = Mesh::from_data(ctx, malla.build());
 
         let escala_altura = self.rect.alto as f32 / self.altura_normal as f32;
-        let sy = escala_altura * self.escala_y;
+        let mut sy = escala_altura * self.escala_y;
         let mut sx = (1.0 / self.escala_y.max(0.05)).clamp(0.85, 1.25);
         if self.giro_frames > 0 {
-            let t = self.giro_frames as f32 / Self::FRAMES_GIRO as f32;
-            sx *= interpolar(1.0, 0.72, t);
+            sx = 0.72;
+        }
+        if self.dash_restante > 0 {
+            sx = 1.25;
+            sy = 0.85;
         }
         if self.muriendo {
             sx = 1.0;
@@ -1242,7 +1342,16 @@ impl Jugador {
         let alto_torso = pixel_redondeado(26.0 + (18.0 - 26.0) * agachado);
         let alto_pierna = pixel_redondeado(24.0 + (12.0 - 24.0) * agachado);
         let base_y = Self::MEDIO_ALTO - bob;
-        let paso = self.tiempo_animacion.sin();
+        let fase_paso = self.tiempo_animacion.sin();
+        let paso: f32 = if !self.en_suelo || self.amplitud_paso < 0.05 {
+            0.0
+        } else if fase_paso > 0.35 {
+            1.0
+        } else if fase_paso < -0.35 {
+            -1.0
+        } else {
+            0.0
+        };
         let mut elevar_izq = paso.max(0.0) * self.amplitud_paso * 8.0;
         let mut elevar_der = (-paso).max(0.0) * self.amplitud_paso * 8.0;
         let mut desfase_pierna = (balanceo as i32 / 2) as f32;
@@ -1337,19 +1446,37 @@ impl Jugador {
         }
         let mut balanceo_brazos = balanceo;
         if self.euforico {
-            balanceo_brazos += (self.reloj_ms * 0.022).sin()
-                * 6.0
-                * (1.0 - 0.6 * self.amplitud_paso);
+            balanceo_brazos +=
+                (self.reloj_ms * 0.022).sin() * 6.0 * (1.0 - 0.6 * self.amplitud_paso);
             levantar += 4.0;
         }
-        let brazo_y_izq = torso_y + 2.0 + balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
-        let brazo_y_der = torso_y + 2.0 - balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
+        balanceo_brazos = (balanceo_brazos / 4.0).round() * 4.0;
+        let brazo_y_izq =
+            torso_y + 2.0 + balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
+        let brazo_y_der =
+            torso_y + 2.0 - balanceo_brazos + (agachado * 6.0) as i32 as f32 - levantar;
         let mut brazo_x = (agachado * 5.0) as i32 as f32 * self.direccion as f32;
         if self.dash_restante > 0 {
             brazo_x -= self.dash_direccion as f32 * 6.0;
         }
-        bloque(malla, torso_x - 23.0 + brazo_x, brazo_y_izq, 9.0, brazo_alto, claro, contorno)?;
-        bloque(malla, torso_x + 14.0 + brazo_x, brazo_y_der, 9.0, brazo_alto, claro, contorno)?;
+        bloque(
+            malla,
+            torso_x - 23.0 + brazo_x,
+            brazo_y_izq,
+            9.0,
+            brazo_alto,
+            claro,
+            contorno,
+        )?;
+        bloque(
+            malla,
+            torso_x + 14.0 + brazo_x,
+            brazo_y_der,
+            9.0,
+            brazo_alto,
+            claro,
+            contorno,
+        )?;
         bloque_simple(
             malla,
             torso_x - 23.0 + brazo_x,
@@ -1368,11 +1495,12 @@ impl Jugador {
         )?;
 
         let lado_cabeza = pixel_redondeado(26.0 + (22.0 - 26.0) * agachado);
-        let cabeza_x = torso_x + if self.muriendo {
-            0.0
-        } else {
-            (self.cabeza_retraso / 4.0).round() * 4.0
-        };
+        let cabeza_x = torso_x
+            + if self.muriendo {
+                0.0
+            } else {
+                (self.cabeza_retraso / 4.0).round() * 4.0
+            };
         let cabeza_y = torso_y - lado_cabeza - (bob_cabeza - bob);
         bloque(
             malla,
@@ -1408,7 +1536,11 @@ impl Jugador {
         contorno: Color,
     ) -> GameResult {
         let blanco = Color::from_rgb(245, 245, 245);
-        let mut mirada = (if self.mirada_invertida { -self.direccion } else { self.direccion }) as f32;
+        let mut mirada = (if self.mirada_invertida {
+            -self.direccion
+        } else {
+            self.direccion
+        }) as f32;
         let en_aire = !self.en_suelo;
         let mut tam_ojo: f32 = if en_aire { 12.0 } else { 8.0 };
         if self.euforico {
@@ -1472,11 +1604,12 @@ impl Jugador {
             } else if self.cansado {
                 bloque_simple(malla, ex, ojo_y, tam_ojo, 4.0, contorno)?;
             } else if self.euforico {
-                let subida = if ((self.reloj_ms / 110.0) as i32 + (lado > 0.0) as i32).rem_euclid(2) == 0 {
-                    0.0
-                } else {
-                    4.0
-                };
+                let subida =
+                    if ((self.reloj_ms / 110.0) as i32 + (lado > 0.0) as i32).rem_euclid(2) == 0 {
+                        0.0
+                    } else {
+                        4.0
+                    };
                 bloque_simple(malla, ex, ojo_y - 8.0 - subida, tam_ojo, 4.0, contorno)?;
                 let extremo = if lado > 0.0 { ex + tam_ojo - 4.0 } else { ex };
                 bloque_simple(malla, extremo, ojo_y - 12.0 - subida, 4.0, 4.0, contorno)?;
@@ -1512,7 +1645,14 @@ impl Jugador {
         } else {
             bloque_simple(malla, boca_x, boca_y, ancho_boca, 4.0, contorno)?;
             bloque_simple(malla, boca_x, boca_y - 4.0, 4.0, 4.0, contorno)?;
-            bloque_simple(malla, boca_x + ancho_boca - 4.0, boca_y - 4.0, 4.0, 4.0, contorno)?;
+            bloque_simple(
+                malla,
+                boca_x + ancho_boca - 4.0,
+                boca_y - 4.0,
+                4.0,
+                4.0,
+                contorno,
+            )?;
         }
         Ok(())
     }
@@ -1534,7 +1674,13 @@ impl Jugador {
         };
         let fase = (self.reloj_ms / 70.0) as i32;
         let mechones: &[(f32, f32)] = if self.euforico {
-            &[(-10.0, 8.0), (-5.0, 8.0), (0.0, 8.0), (5.0, 8.0), (10.0, 8.0)]
+            &[
+                (-10.0, 8.0),
+                (-5.0, 8.0),
+                (0.0, 8.0),
+                (5.0, 8.0),
+                (10.0, 8.0),
+            ]
         } else {
             &[(-8.0, 4.0), (0.0, 8.0), (8.0, 4.0)]
         };
@@ -1576,9 +1722,7 @@ impl Jugador {
                 continue;
             }
             let angulo = *grados * PI / 180.0;
-            let radio = lado_cabeza / 2.0
-                + 8.0
-                + 4.0 * ((cuadro + i as i32).rem_euclid(2) as f32);
+            let radio = lado_cabeza / 2.0 + 8.0 + 4.0 * ((cuadro + i as i32).rem_euclid(2) as f32);
             let x = centro_x + angulo.cos() * radio;
             let y = cy + angulo.sin() * radio;
             if angulo.cos().abs() > angulo.sin().abs() {
@@ -1607,7 +1751,14 @@ fn dimension_pixel(valor: f32) -> f32 {
     (valor / TAMANO_PIXEL).round().max(1.0) * TAMANO_PIXEL
 }
 
-fn bloque_simple(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
+fn bloque_simple(
+    malla: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+    ancho: f32,
+    alto: f32,
+    color: Color,
+) -> GameResult {
     malla.rectangle(
         DrawMode::fill(),
         graphics::Rect::new(
@@ -1622,15 +1773,16 @@ fn bloque_simple(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32,
 }
 
 /// Bloque pixel-art alineado a la misma grilla de 4 px que el diseño Python.
-fn bloque(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
-    bloque_simple(
-        malla,
-        x - 2.0,
-        y - 2.0,
-        ancho + 4.0,
-        alto + 4.0,
-        contorno,
-    )?;
+fn bloque(
+    malla: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+    ancho: f32,
+    alto: f32,
+    color: Color,
+    contorno: Color,
+) -> GameResult {
+    bloque_simple(malla, x - 2.0, y - 2.0, ancho + 4.0, alto + 4.0, contorno)?;
     bloque_simple(malla, x, y, ancho, alto, color)
 }
 
@@ -1674,7 +1826,10 @@ mod pruebas {
         assert_eq!(jugador.rect.abajo(), 300);
 
         jugador.solicitar_salto();
-        let mantener = EntradaJugador { salto_mantenido: true, ..Default::default() };
+        let mantener = EntradaJugador {
+            salto_mantenido: true,
+            ..Default::default()
+        };
         jugador.mover(&plataformas, mantener, &mut rng);
         assert!(!jugador.en_suelo);
         assert!(jugador.vel_y < 0.0);
