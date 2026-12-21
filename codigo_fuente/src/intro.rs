@@ -259,7 +259,6 @@ fn dibujar_pasillo(malla: &mut MeshBuilder, centro: Vec2, c: f32) -> GameResult 
         Color::from_rgb(8, 2, 16),
     )
 }
-
 fn dibujar_lineas_velocidad(malla: &mut MeshBuilder, centro: Vec2, c: f32) -> GameResult {
     for i in 0..34 {
         let angulo = i as f32 * 2.399;

@@ -11,7 +11,9 @@
 //!   termina. En el modo infinito el agarre otorga un potenciador.
 
 use crate::game::{ALTO, ANCHO};
-use crate::physics::{con_alfa, desaturar, suavizar, Plataforma, Rectangulo};
+use crate::physics::{
+    con_alfa, cuadricula, desaturar, ik_dos_huesos, rect_pixel, suavizar, tono, Pincel, Plataforma, Rectangulo,
+};
 use crate::player::{EntradaJugador, Jugador, Sonido};
 use ggez::glam::Vec2;
 use ggez::graphics::{self, Canvas, Color, DrawMode, MeshBuilder};
@@ -796,9 +798,15 @@ impl EntidadGris {
 
     // --- Dibujo -------------------------------------------------------
 
-    /// Dibujo en bloques de 4 px, con la misma gramática que el jugador:
-    /// cabeza enorme, ojos cuadrados, tres tonos y contorno oscuro. Es su
-    /// reverso: flaco, pálido, ojeroso y con el pelo hecho un nido.
+    /// Dibujo en bloques de 4 px, con la misma gramática que el jugador
+    /// (cabeza enorme, ojos cuadrados, tres tonos, contorno de 2 px) pero
+    /// pensado como su reverso: es una percha con ropa, no un cuerpo.
+    ///
+    /// * Cabeza partida en dos mitades que se desajustan con la alerta.
+    /// * Cuello que se estira al sospechar y "ojo del vacío" en la frente.
+    /// * Código de barras en el pecho que corre más rápido al perseguir.
+    /// * Extremidades con cinemática inversa y manos de dedos largos.
+    /// * Trapos en el dobladillo y restos que se desprenden del cuerpo.
     pub fn dibujar(&self, malla: &mut MeshBuilder, tiempo: f32) -> GameResult {
         if !self.activa {
             return Ok(());
@@ -811,34 +819,41 @@ impl EntidadGris {
         let (piel, piel_sombra, muy_oscuro) = (claro, gris(1.12), gris(0.40));
         let (camisa, pantalon, pelo) = (medio, gris(0.34), gris(0.48));
         let blanco = Color::from_rgb(240, 240, 240);
+        let negro = Color::new(0.0, 0.0, 0.0, 1.0);
         let persiguiendo = self.estado == EstadoIA::Persecucion;
+        let vigilando = matches!(self.estado, EstadoIA::Sospecha | EstadoIA::Busqueda);
         let alerta = self.intensidad_alerta;
         let dir = self.direccion as f32;
         let mut cx = self.rect.centro_x() as f32;
-        let pie_y = self.rect.abajo() as f32;
+        let pie_y = cuadricula(self.rect.abajo() as f32);
+        let mut p = Pincel::nuevo(malla);
 
-        // Halo de amenaza: late más rápido cuanto más cerca está el jugador.
+        // Radar de amenaza: dos anillos de bloques que se expanden más rápido
+        // cuanto más cerca está el jugador.
         if alerta > 0.05 && !self.derrotado {
-            let pulso = 0.5 + 0.5 * (tiempo * (4.0 + 6.0 * alerta)).sin();
-            let tamano = ((40.0 + 8.0 * pulso) / 4.0).round() * 4.0;
-            malla.rectangle(
-                DrawMode::fill(),
-                rect_pixel(cx - tamano / 2.0, self.rect.centro_y() as f32 - tamano / 2.0, tamano, tamano),
-                Color::new(0.85, 0.85, 0.85, 0.10 * alerta),
-            )?;
+            let (ox, oy) = (cx, self.rect.centro_y() as f32);
+            for k in 0..2 {
+                let f = (tiempo * (0.7 + 1.5 * alerta) + k as f32 * 0.5).fract();
+                let radio = 18.0 + 30.0 * f;
+                p.alfa = ((1.0 - f) * 0.5 * alerta.min(1.0)).clamp(0.0, 1.0);
+                for i in 0..16 {
+                    let a = i as f32 / 16.0 * TAU;
+                    p.relleno(ox + a.cos() * radio - 2.0, oy + a.sin() * radio - 2.0, 4.0, 4.0, claro)?;
+                }
+            }
+            p.alfa = 1.0;
         }
-        // Sombra.
-        malla.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(cx - 13.0, pie_y - 2.0, 26.0, 4.0),
-            Color::new(0.0, 0.0, 0.0, 0.3),
-        )?;
+        // Sombra en dos escalones.
+        p.alfa = 0.18;
+        p.relleno(cx - 16.0, pie_y - 2.0, 32.0, 4.0, negro)?;
+        p.alfa = 0.25;
+        p.relleno(cx - 8.0, pie_y - 2.0, 16.0, 4.0, negro)?;
+        p.alfa = 1.0;
+
         // Temblor breve e irregular, que aumenta al entrar en alerta.
         let temblor = if self.derrotado { 0.0 } else { 1.0 + alerta * 0.6 };
-        cx += ((tiempo * 31.0 + self.fase).sin() * 0.65
-            + (tiempo * 47.0 + self.fase * 1.7).sin() * 0.35)
-            * temblor;
-        cx = (cx / 4.0).round() * 4.0;
+        cx += ((tiempo * 31.0 + self.fase).sin() * 0.65 + (tiempo * 47.0 + self.fase * 1.7).sin() * 0.35) * temblor;
+        cx = cuadricula(cx);
 
         // Anticipación: se agacha; al saltar se estira; al caer se aplasta.
         let agache = if self.cuadros_anticipacion > 0 {
@@ -848,14 +863,31 @@ impl EntidadGris {
         };
         let estira = self.estirado * 5.0;
         let corriendo = self.en_suelo && self.vel_x.abs() > 0.3;
-        let rebote = if corriendo { self.fase_paso.sin().abs() * 2.5 } else { 0.0 };
+        let rebote = if corriendo { self.fase_paso.cos().abs() * 2.5 } else { 0.0 };
         let incl = self.inclinacion;
-        let cadera_y = pie_y - 16.0 + agache * 0.7 - rebote - estira * 0.5;
+        let cadera_y = pie_y - 21.0 + agache * 0.7 - rebote - estira * 0.5;
 
-        // Piernas flacas con pantalón negro; los zapatos apenas asoman.
+        let alto_cuerpo = 14.0 - agache * 0.6 + estira;
+        let torso_x = cuadricula(cx + incl * 0.6);
+        let torso_y = cuadricula(cadera_y + 4.0 - alto_cuerpo);
+        // Dobladillo deshilachado: tres trapos que se arrastran con la carrera.
+        let base_trapo = torso_y + alto_cuerpo;
+        for k in 0..2 {
+            let x0 = torso_x - 6.0 + k as f32 * 8.0;
+            let largo = 2;
+            let mut pts = vec![Vec2::new(x0, base_trapo - 2.0)];
+            for j in 0..largo {
+                let arrastre = -self.vel_x * (j as f32 + 1.0) * 0.9;
+                let aleteo = (tiempo * 6.0 + k as f32 * 1.7 + j as f32).sin() * 1.5;
+                pts.push(Vec2::new(x0 + arrastre + aleteo, base_trapo + 2.0 + j as f32 * 5.0));
+            }
+            p.miembro(&pts, 4.0, &|s| if s == 0 { camisa } else { oscuro }, contorno)?;
+        }
+
+        // --- Piernas flacas: cadera -> rodilla -> tobillo con IK -------------
         for (i, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
             let fase = self.fase_paso + i as f32 * std::f32::consts::PI;
-            let mut pie = Vec2::new(cx + lado * 6.0, pie_y - 3.0);
+            let mut pie = Vec2::new(cx + lado * 8.0, pie_y - 4.0);
             if corriendo {
                 pie.x += fase.sin() * 7.0 * dir;
                 pie.y -= fase.cos().max(0.0) * 6.0;
@@ -864,90 +896,162 @@ impl EntidadGris {
                 pie.x += if sube { -dir * 4.0 } else { lado * 3.0 };
                 pie.y -= if sube { 6.0 + i as f32 * 4.0 } else { 1.0 };
             }
-            let cadera = Vec2::new(cx + lado * 5.0 + incl * 0.2, cadera_y);
-            let doblez = agache * 0.8 + if self.en_suelo { 0.0 } else { 3.0 };
-            let rodilla = cadera.lerp(pie, 0.5) + Vec2::new(dir * doblez, 0.0);
-            hueso(malla, cadera, rodilla, pie, 8.0, pantalon, contorno)?;
-            bloque(malla, pie.x - 6.0 + dir * 3.0, pie.y - 1.0, 12.0, 4.0, oscuro, contorno)?;
+            let cadera = Vec2::new(cx + lado * 8.0 + incl * 0.2, cadera_y);
+            let (rodilla, tobillo) = ik_dos_huesos(cadera, pie, 11.0, 11.0, Vec2::new(dir, -0.3));
+            p.miembro(&[cadera, rodilla, tobillo], 8.0, &|s| if s == 0 { pantalon } else { tono(pantalon, 1.25) }, contorno)?;
+            // Zapato que apenas asoma, con la punta hacia donde mira.
+            p.bloque(tobillo.x - 6.0 + dir * 3.0, tobillo.y, 12.0, 4.0, oscuro, contorno)?;
+        }
+        p.relleno(cx - 12.0, cadera_y - 2.0, 24.0, 4.0, pantalon)?;
+
+        // --- Torso en percha: barra de hombros y pecho estrecho --------------
+        p.figura(
+            &[(-16.0, 0.0, 32.0, 4.0), (-8.0, 4.0, 16.0, (alto_cuerpo - 4.0).max(4.0))],
+            torso_x,
+            torso_y,
+            camisa,
+            contorno,
+        )?;
+        let sombra_x = if dir > 0.0 { torso_x + 4.0 } else { torso_x - 8.0 };
+        p.relleno(sombra_x, torso_y + 4.0, 4.0, (alto_cuerpo - 4.0).max(4.0), oscuro)?;
+        p.relleno(torso_x - 16.0 + if dir > 0.0 { 24.0 } else { 0.0 }, torso_y, 8.0, 4.0, oscuro)?;
+
+        // Código de barras: dos filas de celdas que corren (y se aceleran al
+        // perseguir). Es a la vez adorno y medidor de alerta.
+        let velocidad = 2.0 + 14.0 * alerta + if persiguiendo { 6.0 } else { 0.0 };
+        let paso_codigo = (tiempo * velocidad) as i32;
+        for fila in 0..2 {
+            for i in 0..4 {
+                let v = azar_u((i + paso_codigo * if fila == 0 { 1 } else { -1 } + fila * 17).rem_euclid(1000) as u32) % 4;
+                let color = match v {
+                    0 => muy_oscuro,
+                    1 => oscuro,
+                    2 => piel_sombra,
+                    _ => if persiguiendo { blanco } else { claro },
+                };
+                if torso_y + 4.0 + fila as f32 * 4.0 < torso_y + alto_cuerpo {
+                    p.relleno(torso_x - 8.0 + i as f32 * 4.0, torso_y + 4.0 + fila as f32 * 4.0, 4.0, 4.0, color)?;
+                }
+            }
         }
 
-        // Camisa holgada, metida a medias en el pantalón.
-        let alto_cuerpo = 12.0 - agache * 0.6 + estira;
-        let torso_x = cx + incl * 0.6;
-        let torso_y = cadera_y + 4.0 - alto_cuerpo;
-        bloque_simple(malla, cx - 8.0 + incl * 0.2, cadera_y - 2.0, 16.0, 8.0, pantalon)?;
-        bloque(malla, torso_x - 14.0, torso_y, 28.0, alto_cuerpo, camisa, contorno)?;
-        let sombra_x = if self.direccion > 0 { torso_x + 10.0 } else { torso_x - 14.0 };
-        bloque_simple(malla, sombra_x, torso_y, 4.0, alto_cuerpo, oscuro)?;
-        bloque_simple(malla, torso_x - 14.0, torso_y + alto_cuerpo - 4.0, 28.0, 4.0, oscuro)?;
-        // Mancha de mugre.
-        bloque_simple(malla, torso_x - 10.0, torso_y + 4.0, 8.0, 4.0, oscuro)?;
+        // --- Brazos flacos con IK, manga arremangada y dedos largos ----------
+        let hombro_y = torso_y + 4.0;
+        for (i, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let hombro = Vec2::new(torso_x + lado * 16.0, hombro_y);
+            let mano = Vec2::new(torso_x, hombro_y) + self.manos[i];
+            let (codo, muneca) = ik_dos_huesos(hombro, mano, 10.0, 10.0, Vec2::new(lado, 0.6));
+            p.miembro(&[hombro, codo], 8.0, &|_| camisa, contorno)?;
+            p.miembro(&[codo, muneca], 4.0, &|_| piel, contorno)?;
+            p.bloque(codo.x - 4.0, codo.y - 2.0, 8.0, 4.0, claro, contorno)?;
+            let marca = codo.lerp(muneca, 0.6);
+            p.relleno(marca.x - 2.0, marca.y - 2.0, 4.0, 4.0, muy_oscuro)?;
+            // Dedos: se abren en abanico cuanto más ansioso está.
+            let eje = (muneca - codo).normalize_or_zero();
+            let eje = if eje == Vec2::ZERO { Vec2::new(dir, 0.0) } else { eje };
+            let normal = Vec2::new(-eje.y, eje.x);
+            let abierta = if persiguiendo { 0.6 + 0.4 * alerta } else if self.derrotado { 1.0 } else { 0.25 };
+            let apertura = 3.0 + 6.0 * abierta;
+            p.bloque(muneca.x - 4.0, muneca.y - 4.0, 8.0, 8.0, piel, contorno)?;
+            for k in [-1.0_f32, 0.0, 1.0] {
+                let base = muneca + eje * 5.0 + normal * k * apertura * 0.5;
+                let punta = muneca + eje * 10.0 + normal * k * apertura;
+                p.miembro(&[base, punta], 4.0, &|_| piel_sombra, contorno)?;
+            }
+        }
 
-        // --- Cabeza -------------------------------------------------------
-        // Tic nervioso: de cuando en cuando da un respingo de lado.
+        // --- Cuello (se estira al sospechar) y cabeza partida ----------------
         let tic = if (self.reloj + (self.fase * 50.0) as u32) % 110 < 3 { 4.0 * dir } else { 0.0 };
-        let cabeza_x = cx + incl + self.cabeza.x + tic;
-        let cabeza_y = torso_y - 28.0 + self.cabeza.y - estira * 0.4;
-        let hx = cabeza_x - 14.0;
-        bloque(malla, hx, cabeza_y, 28.0, 28.0, piel, contorno)?;
+        let cuello = 4.0 + if vigilando { 4.0 } else { 0.0 };
+        let cabeza_x = cuadricula(cx + incl + self.cabeza.x + tic);
+        let cabeza_y = cuadricula(torso_y - 28.0 - cuello + self.cabeza.y - estira * 0.4);
+        let hx = cabeza_x - 16.0;
+        let cuello_alto = torso_y - (cabeza_y + 20.0);
+        p.bloque(torso_x - 4.0, cabeza_y + 20.0, 8.0, cuello_alto.max(4.0), piel_sombra, contorno)?;
+        p.tramado(torso_x - 4.0, cabeza_y + 20.0, 8.0, cuello_alto.max(4.0), oscuro, 0)?;
 
-        // Ojos cuadrados y enormes como los del jugador, pero hundidos entre
-        // ojeras oscuras. Se abren de par en par al verte.
+        // La mitad derecha se desplaza: una grieta que se abre con la alerta.
+        let quiebre = if self.derrotado {
+            8.0
+        } else if persiguiendo {
+            4.0 + if (tiempo * 9.0 + self.fase).sin() > 0.6 { 4.0 } else { 0.0 }
+        } else if vigilando {
+            4.0
+        } else {
+            0.0
+        };
+        let qd = quiebre;
+        p.figura(&[(4.0, 0.0, 12.0, 4.0), (0.0, 4.0, 16.0, 20.0), (4.0, 24.0, 12.0, 4.0)], hx, cabeza_y, piel, contorno)?;
+        p.figura(&[(0.0, 0.0, 12.0, 4.0), (0.0, 4.0, 16.0, 20.0), (0.0, 24.0, 12.0, 4.0)], hx + 16.0, cabeza_y + qd, piel, contorno)?;
+        p.relleno(hx + 28.0, cabeza_y + qd + 4.0, 4.0, 20.0, piel_sombra)?;
+        if quiebre > 0.0 {
+            // Hueco oscuro entre las dos mitades.
+            p.relleno(hx + 12.0, cabeza_y + 4.0, 4.0, 4.0, muy_oscuro)?;
+        }
+
+        // Ojos cuadrados y enormes como los del jugador, hundidos entre
+        // ojeras oscuras; se abren de par en par al verte.
         let parpadeo = !persiguiendo && (self.reloj + (self.fase * 30.0) as u32) % 170 < 7;
         let sobresalto = self.cuadros_exclamacion > 18;
         let pupila_x = ((self.mirada_x + 1.0) * 0.5).round() * 4.0;
-        for (i, ex) in [hx + 4.0, hx + 16.0].into_iter().enumerate() {
+        for (i, ex) in [hx + 4.0, hx + 20.0].into_iter().enumerate() {
             let signo_ojo = if i == 0 { -1.0_f32 } else { 1.0 };
-            bloque_simple(malla, ex, cabeza_y + 20.0, 8.0, 4.0, muy_oscuro)?;
+            let dy = if i == 1 { qd } else { 0.0 };
+            p.relleno(ex, cabeza_y + 20.0 + dy, 8.0, 4.0, muy_oscuro)?;
             if parpadeo {
-                bloque_simple(malla, ex, cabeza_y + 16.0, 8.0, 4.0, contorno)?;
+                p.relleno(ex, cabeza_y + 16.0 + dy, 8.0, 4.0, contorno)?;
                 continue;
             }
-            // Entorna un ojo al sospechar.
             let (y0, alto) = if sobresalto {
-                (cabeza_y + 8.0, 12.0)
+                (cabeza_y + 8.0 + dy, 12.0)
             } else if self.estado == EstadoIA::Sospecha && signo_ojo == -dir {
-                (cabeza_y + 16.0, 4.0)
+                (cabeza_y + 16.0 + dy, 4.0)
             } else {
-                (cabeza_y + 12.0, 8.0)
+                (cabeza_y + 12.0 + dy, 8.0)
             };
-            bloque(malla, ex, y0, 8.0, alto, blanco, contorno)?;
+            p.bloque(ex, y0, 8.0, alto, blanco, contorno)?;
             let huecos = (alto - 4.0) / 4.0;
-            let pupila_y = ((self.mirada_y + 1.0) * 0.5 * huecos).round() * 4.0;
-            bloque_simple(malla, ex + pupila_x, y0 + pupila_y, 4.0, 4.0, contorno)?;
+            let (mut px_, mut py_) = (pupila_x, ((self.mirada_y + 1.0) * 0.5 * huecos).round() * 4.0);
+            if self.derrotado {
+                // Mareado: la pupila da vueltas.
+                let giro = (tiempo * 8.0 + i as f32) as i32 % 4;
+                px_ = [0.0, 4.0, 4.0, 0.0][giro as usize];
+                py_ = [0.0_f32, 0.0, 4.0, 4.0][giro as usize].min(huecos * 4.0);
+            }
+            p.relleno(ex + px_, y0 + py_, 4.0, 4.0, contorno)?;
         }
 
         // Nariz larga y caída que apunta hacia donde mira.
-        bloque_simple(malla, hx + 12.0, cabeza_y + 12.0, 4.0, 8.0, piel_sombra)?;
+        p.relleno(hx + 12.0, cabeza_y + 12.0, 4.0, 8.0, piel_sombra)?;
         let punta_x = if self.direccion > 0 { hx + 12.0 } else { hx + 8.0 };
-        bloque(malla, punta_x, cabeza_y + 20.0, 8.0, 4.0, piel_sombra, contorno)?;
+        p.bloque(punta_x, cabeza_y + 20.0, 8.0, 4.0, piel_sombra, contorno)?;
 
         // Mejillas chupadas y boca floja con un solo diente.
         let boca_y = cabeza_y + 24.0;
-        bloque_simple(malla, hx + 4.0, boca_y, 4.0, 4.0, oscuro)?;
-        bloque_simple(malla, hx + 20.0, boca_y, 4.0, 4.0, oscuro)?;
+        p.relleno(hx + 4.0, boca_y, 4.0, 4.0, oscuro)?;
+        p.relleno(hx + 24.0, boca_y + qd, 4.0, 4.0, oscuro)?;
         if persiguiendo {
-            // Jadea con la boca abierta y los dientes mellados.
             let abierta = (self.reloj as f32 * 0.3).sin().abs() > 0.5 || alerta > 0.6;
-            bloque_simple(malla, hx + 8.0, boca_y, 12.0, if abierta { 8.0 } else { 4.0 }, contorno)?;
-            bloque_simple(malla, hx + 8.0, boca_y, 4.0, 4.0, blanco)?;
-            bloque_simple(malla, hx + 16.0, boca_y, 4.0, 4.0, blanco)?;
+            p.relleno(hx + 8.0, boca_y, 16.0, if abierta { 8.0 } else { 4.0 }, contorno)?;
+            for dx in [8.0, 14.0, 20.0] {
+                p.relleno(hx + dx, boca_y, 4.0, 4.0, blanco)?;
+            }
         } else if sobresalto || self.estado == EstadoIA::Busqueda {
-            bloque_simple(malla, hx + 12.0, boca_y, 4.0, 4.0, contorno)?;
+            p.relleno(hx + 12.0, boca_y, 4.0, 4.0, contorno)?;
         } else if self.estado == EstadoIA::Sospecha {
             let x = if self.direccion > 0 { hx + 12.0 } else { hx + 8.0 };
-            bloque_simple(malla, x, boca_y, 8.0, 4.0, contorno)?;
+            p.relleno(x, boca_y, 8.0, 4.0, contorno)?;
         } else {
-            bloque_simple(malla, hx + 8.0, boca_y, 12.0, 4.0, contorno)?;
+            p.relleno(hx + 8.0, boca_y, 16.0, 4.0, contorno)?;
             let diente = if self.direccion > 0 { hx + 16.0 } else { hx + 8.0 };
-            bloque_simple(malla, diente, boca_y, 4.0, 4.0, blanco)?;
+            p.relleno(diente, boca_y, 4.0, 4.0, blanco)?;
         }
 
-        // Cejas en escalón: preocupadas (lado interior arriba) y furiosas al
-        // perseguir (lado exterior arriba).
+        // Cejas en escalón: preocupadas, y furiosas al perseguir.
         let (baja, alta) = (cabeza_y + 8.0, cabeza_y + 4.0);
-        for (i, (x_ext, x_int)) in [(hx + 4.0, hx + 8.0), (hx + 20.0, hx + 16.0)].into_iter().enumerate() {
+        for (i, (x_ext, x_int)) in [(hx + 4.0, hx + 8.0), (hx + 24.0, hx + 20.0)].into_iter().enumerate() {
             let lado = if i == 0 { -1.0_f32 } else { 1.0 };
+            let dy = if i == 1 { qd } else { 0.0 };
             let (y_ext, y_int) = if persiguiendo {
                 (alta, baja)
             } else if sobresalto || (self.estado == EstadoIA::Sospecha && lado == dir) {
@@ -955,55 +1059,41 @@ impl EntidadGris {
             } else {
                 (baja, alta)
             };
-            bloque_simple(malla, x_ext, y_ext, 4.0, 4.0, contorno)?;
-            bloque_simple(malla, x_int, y_int, 4.0, 4.0, contorno)?;
+            p.relleno(x_ext, y_ext + dy, 4.0, 4.0, contorno)?;
+            p.relleno(x_int, y_int + dy, 4.0, 4.0, contorno)?;
         }
 
         // Pelo hecho un nido: melena, patillas desiguales, flequillo mellado
-        // y mechones que se erizan cuanto más sospecha (y se ladean con el
-        // viento de la carrera).
-        bloque_simple(malla, hx - 4.0, cabeza_y - 4.0, 36.0, 8.0, pelo)?;
-        bloque_simple(malla, hx - 4.0, cabeza_y + 4.0, 4.0, 16.0, pelo)?;
-        bloque_simple(malla, hx + 28.0, cabeza_y + 4.0, 4.0, 12.0, pelo)?;
-        bloque_simple(malla, hx, cabeza_y + 4.0, 8.0, 4.0, pelo)?;
-        bloque_simple(malla, hx + 20.0, cabeza_y + 4.0, 8.0, 4.0, pelo)?;
+        // y mechones que se erizan cuanto más sospecha.
+        p.relleno(hx - 4.0, cabeza_y - 4.0, 40.0, 8.0, pelo)?;
+        p.relleno(hx - 4.0, cabeza_y + 4.0, 4.0, 16.0, pelo)?;
+        p.relleno(hx + 32.0, cabeza_y + 4.0 + qd, 4.0, 12.0, pelo)?;
+        p.relleno(hx, cabeza_y + 4.0, 8.0, 4.0, pelo)?;
+        p.relleno(hx + 24.0, cabeza_y + 4.0 + qd, 8.0, 4.0, pelo)?;
         let viento = (-self.vel_x / self.velocidad_persecucion.max(1.0)).clamp(-1.0, 1.0);
         let extra = (self.sospecha * 2.0).round();
-        for (i, base) in [1.0_f32, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0].into_iter().enumerate() {
+        for (i, base) in [1.0_f32, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0].into_iter().enumerate() {
             let sacudida = if self.sospecha > 0.4 && (tiempo * 14.0 + i as f32 * 1.7).sin() > 0.6 { 4.0 } else { 0.0 };
             for nivel in 0..(base + extra) as i32 {
                 let desplaza = (viento * nivel as f32 * 3.0).round();
-                bloque_simple(
-                    malla,
-                    hx + i as f32 * 4.0 + desplaza + sacudida,
-                    cabeza_y - 8.0 - nivel as f32 * 4.0,
-                    4.0,
-                    4.0,
-                    pelo,
-                )?;
+                p.relleno(hx + i as f32 * 4.0 + desplaza + sacudida, cabeza_y - 8.0 - nivel as f32 * 4.0, 4.0, 4.0, pelo)?;
             }
         }
 
-        // Cuello abierto: solapas y uve de piel.
-        bloque_simple(malla, torso_x - 10.0, torso_y, 4.0, 4.0, claro)?;
-        bloque_simple(malla, torso_x + 6.0, torso_y, 4.0, 4.0, claro)?;
-        bloque_simple(malla, torso_x - 6.0, torso_y, 12.0, 4.0, piel_sombra)?;
-        bloque_simple(malla, torso_x - 2.0, torso_y + 4.0, 4.0, 4.0, piel_sombra)?;
-
-        // Brazos flacos por delante, con codo, hasta donde marque el gesto:
-        // manga arremangada, antebrazo marcado y manos grandes.
-        let hombro_y = torso_y + 4.0;
-        for (i, lado) in [-1.0_f32, 1.0].into_iter().enumerate() {
-            let hombro = Vec2::new(torso_x + lado * 14.0, hombro_y);
-            let mano = Vec2::new(torso_x, hombro_y) + self.manos[i];
-            let codo = hombro.lerp(mano, 0.5) + Vec2::new(lado * 4.0, 2.0);
-            hueso(malla, hombro, hombro.lerp(codo, 0.5), codo, 8.0, camisa, contorno)?;
-            hueso(malla, codo, codo.lerp(mano, 0.5), mano, 4.0, piel, contorno)?;
-            bloque(malla, codo.x - 4.0, codo.y - 2.0, 8.0, 4.0, claro, contorno)?;
-            let marca = codo.lerp(mano, 0.6);
-            bloque_simple(malla, marca.x - 2.0, marca.y - 2.0, 4.0, 4.0, muy_oscuro)?;
-            bloque(malla, mano.x - 4.0, mano.y - 4.0, 8.0, 8.0, piel, contorno)?;
+        // Ojo del vacío: una ranura en la frente que se abre con la alerta y
+        // sigue al jugador. Hace de indicador mudo de que ya te ha visto.
+        let ojo_abierto = alerta > 0.35 || persiguiendo || sobresalto;
+        if ojo_abierto {
+            p.bloque(hx + 12.0, cabeza_y, 8.0, 4.0, blanco, contorno)?;
+            let px3 = ((self.mirada_x + 1.0) * 0.5).round() * 4.0;
+            p.relleno(hx + 12.0 + px3, cabeza_y, 4.0, 4.0, contorno)?;
+        } else {
+            p.relleno(hx + 12.0, cabeza_y, 8.0, 4.0, muy_oscuro)?;
         }
+
+        // Cuello abierto: solapas de la camisa.
+        p.relleno(torso_x - 12.0, torso_y, 4.0, 4.0, claro)?;
+        p.relleno(torso_x + 8.0, torso_y, 4.0, 4.0, claro)?;
 
         // Señal sobre la cabeza: "!" al detectar, "?" al sospechar o buscar.
         let alto_pelo = 8.0 + (2.0 + extra) * 4.0;
@@ -1011,103 +1101,47 @@ impl EntidadGris {
         let senal_y = cabeza_y - alto_pelo - 24.0 + (tiempo * 6.0).sin() * 1.5;
         if self.cuadros_exclamacion > 0 {
             let piezas = [(0.0, 0.0, 4.0, 12.0), (0.0, 16.0, 4.0, 4.0)];
-            figura(malla, &piezas, senal_x - 2.0, senal_y, Color::WHITE, contorno)?;
-        } else if matches!(self.estado, EstadoIA::Sospecha | EstadoIA::Busqueda) {
+            p.figura(&piezas, senal_x - 2.0, senal_y, Color::WHITE, contorno)?;
+        } else if vigilando {
             let piezas = [(0.0, 0.0, 12.0, 4.0), (8.0, 4.0, 4.0, 4.0), (4.0, 8.0, 8.0, 4.0), (4.0, 16.0, 4.0, 4.0)];
-            figura(malla, &piezas, senal_x - 6.0, senal_y, claro, contorno)?;
+            p.figura(&piezas, senal_x - 6.0, senal_y, claro, contorno)?;
         }
 
         // Glitch horizontal al perseguir.
         if persiguiendo && ((tiempo * 17.0 + self.fase).sin() > 0.93) {
-            pixel(malla, cx - 16.0 + 4.0 * dir, cabeza_y + 14.0, 32.0, 3.0, con_alfa(claro, 0.7))?;
+            p.alfa = 0.7;
+            p.relleno(cx - 16.0 + 4.0 * dir, cabeza_y + 12.0, 32.0, 4.0, claro)?;
+            p.alfa = 1.0;
         }
 
-        for p in &self.polvo {
-            let alfa = p.vida as f32 / 14.0;
-            pixel(malla, p.x - 1.5, p.y - 1.5, 3.0, 3.0, Color::new(0.6, 0.6, 0.6, alfa * 0.8))?;
+        // Restos que se desprenden del cuerpo, se alejan y se disuelven.
+        let n = if self.derrotado { 8 } else { 2 + (alerta * 4.0) as usize };
+        let centro = Vec2::new(cx, torso_y + 4.0);
+        for k in 0..n {
+            let fase = (tiempo * 0.5 + k as f32 * 0.37 + self.fase).fract();
+            let ang = k as f32 * 2.399 + tiempo * 0.6;
+            let radio = 14.0 + 26.0 * fase;
+            let pos = centro + Vec2::new(ang.cos() * radio, ang.sin() * radio * 0.8 - fase * 10.0);
+            p.alfa = (1.0 - fase).clamp(0.0, 1.0) * 0.9;
+            let color = [claro, medio, oscuro][k % 3];
+            let lado = if k % 4 == 0 && fase < 0.4 { 8.0 } else { 4.0 };
+            p.relleno(pos.x - lado / 2.0, pos.y - lado / 2.0, lado, lado, color)?;
+        }
+        p.alfa = 1.0;
+
+        for q in &self.polvo {
+            p.alfa = (q.vida as f32 / 14.0 * 0.8).clamp(0.0, 1.0);
+            p.relleno(q.x - 2.0, q.y - 2.0, 4.0, 4.0, gris(1.1))?;
         }
         Ok(())
     }
 }
 
-fn pixel(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
-    malla.rectangle(DrawMode::fill(), graphics::Rect::new(x, y, ancho.max(1.0), alto.max(1.0)), color)?;
-    Ok(())
-}
-
-/// Rectángulo alineado a la grilla de 4 px del jugador.
-fn rect_pixel(x: f32, y: f32, ancho: f32, alto: f32) -> graphics::Rect {
-    const T: f32 = 4.0;
-    graphics::Rect::new(
-        (x / T).round() * T,
-        (y / T).round() * T,
-        ((ancho / T).round() * T).max(T),
-        ((alto / T).round() * T).max(T),
-    )
-}
-
-/// El mismo rectángulo ensanchado 2 px por lado: el contorno.
-fn con_contorno(r: graphics::Rect) -> graphics::Rect {
-    graphics::Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0)
-}
-
-fn bloque_simple(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color) -> GameResult {
-    malla.rectangle(DrawMode::fill(), rect_pixel(x, y, ancho, alto), color)?;
-    Ok(())
-}
-
-/// Bloque de la grilla con contorno de 2 px.
-fn bloque(malla: &mut MeshBuilder, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
-    let r = rect_pixel(x, y, ancho, alto);
-    malla.rectangle(DrawMode::fill(), con_contorno(r), contorno)?;
-    malla.rectangle(DrawMode::fill(), r, color)?;
-    Ok(())
-}
-
-/// Figura de varias piezas (relativas a `x`, `y`) con un único contorno:
-/// primero todos los contornos y luego todos los rellenos.
-fn figura(
-    malla: &mut MeshBuilder,
-    piezas: &[(f32, f32, f32, f32)],
-    x: f32,
-    y: f32,
-    color: Color,
-    contorno: Color,
-) -> GameResult {
-    for &(px, py, ancho, alto) in piezas {
-        malla.rectangle(DrawMode::fill(), con_contorno(rect_pixel(x + px, y + py, ancho, alto)), contorno)?;
-    }
-    for &(px, py, ancho, alto) in piezas {
-        bloque_simple(malla, x + px, y + py, ancho, alto, color)?;
-    }
-    Ok(())
-}
-
-/// Extremidad articulada de bloques: contorno completo y luego relleno.
-fn hueso(
-    malla: &mut MeshBuilder,
-    a: Vec2,
-    articulacion: Vec2,
-    b: Vec2,
-    grosor: f32,
-    color: Color,
-    contorno: Color,
-) -> GameResult {
-    let mut bloques = Vec::new();
-    for (desde, hasta) in [(a, articulacion), (articulacion, b)] {
-        let pasos = (desde.distance(hasta) / 3.0).ceil().max(1.0) as i32;
-        for i in 0..=pasos {
-            let p = desde.lerp(hasta, i as f32 / pasos as f32);
-            bloques.push(rect_pixel(p.x - grosor / 2.0, p.y - grosor / 2.0, grosor, grosor));
-        }
-    }
-    for r in &bloques {
-        malla.rectangle(DrawMode::fill(), con_contorno(*r), contorno)?;
-    }
-    for r in &bloques {
-        malla.rectangle(DrawMode::fill(), *r, color)?;
-    }
-    Ok(())
+fn azar_u(n: u32) -> u32 {
+    let mut h = n.wrapping_mul(0x9E37_79B1);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85EB_CA77);
+    h ^ (h >> 13)
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,3 +1692,4 @@ mod tests {
         assert!(enemigo.mirada_x < -0.9 && enemigo.mirada_y < -0.9);
     }
 }
+
