@@ -1880,24 +1880,6 @@ impl Juego {
     }
 }
 
-/// Zona lógica que debe abarcar la ventana para que la escena 4:3 quepa entera,
-/// centrada y a la misma escala en ambos ejes. Lo que sobra son franjas negras:
-/// laterales en pantallas panorámicas, horizontales en ventanas altas.
-fn encuadre_sin_deformar(ancho_ventana: f32, alto_ventana: f32) -> graphics::Rect {
-    let (ancho, alto) = (ANCHO as f32, ALTO as f32);
-    if ancho_ventana <= 0.0 || alto_ventana <= 0.0 {
-        return graphics::Rect::new(0.0, 0.0, ancho, alto);
-    }
-    let escala = (ancho_ventana / ancho).min(alto_ventana / alto);
-    let (visible_x, visible_y) = (ancho_ventana / escala, alto_ventana / escala);
-    graphics::Rect::new(
-        (ancho - visible_x) / 2.0,
-        (alto - visible_y) / 2.0,
-        visible_x,
-        visible_y,
-    )
-}
-
 impl EventHandler<GameError> for Juego {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
         self.entrada = Self::leer_entrada(ctx);
@@ -1932,12 +1914,11 @@ impl EventHandler<GameError> for Juego {
         let coordenadas_logicas = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
         let mut escena = Canvas::from_image(ctx, self.imagen_escena.clone(), Color::BLACK);
         escena.set_screen_coordinates(coordenadas_logicas);
-        let (ancho_ventana, alto_ventana) = ctx.gfx.drawable_size();
-        let encuadre = encuadre_sin_deformar(ancho_ventana, alto_ventana);
+        // La escena se estira hasta llenar la ventana, sin franjas negras.
         // Textos y paneles van en su propia capa, sobre el fotograma ya
         // filtrado: a 320x240 las letras pequeñas no se leen.
         let mut interfaz = Canvas::from_frame(ctx, None);
-        interfaz.set_screen_coordinates(encuadre);
+        interfaz.set_screen_coordinates(coordenadas_logicas);
         self.dibujar_hud(&mut interfaz);
 
         match self.estado {
@@ -2065,7 +2046,7 @@ impl EventHandler<GameError> for Juego {
         escena.finish(ctx)?;
 
         let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
-        lienzo.set_screen_coordinates(encuadre);
+        lienzo.set_screen_coordinates(coordenadas_logicas);
         lienzo.set_sampler(graphics::Sampler::nearest_clamp());
         lienzo.set_shader(&self.shader_crt);
         lienzo.draw(&self.imagen_escena, DrawParam::default());
@@ -2212,28 +2193,6 @@ mod pruebas {
             .iter()
             .all(|e| matches!(e, Entidad::Perseguidor(_))));
         assert!(nivel.plataformas.iter().all(|p| !p.es_trampa));
-    }
-
-    #[test]
-    fn el_encuadre_conserva_la_proporcion() {
-        let (ancho, alto) = (ANCHO as f32, ALTO as f32);
-        for (ancho_ventana, alto_ventana) in [
-            (800.0, 600.0),
-            (1024.0, 768.0),
-            (1280.0, 720.0),
-            (1920.0, 1080.0),
-            (600.0, 900.0),
-        ] {
-            let encuadre = encuadre_sin_deformar(ancho_ventana, alto_ventana);
-            let escala_x = ancho_ventana / encuadre.w;
-            let escala_y = alto_ventana / encuadre.h;
-            assert!((escala_x - escala_y).abs() < 1e-3, "misma escala en ambos ejes");
-            assert!(encuadre.w >= ancho - 1e-3 && encuadre.h >= alto - 1e-3);
-            assert!((encuadre.x + encuadre.w / 2.0 - ancho / 2.0).abs() < 1e-3);
-            assert!((encuadre.y + encuadre.h / 2.0 - alto / 2.0).abs() < 1e-3);
-        }
-        // Ventana minimizada: sin divisiones por cero.
-        assert_eq!(encuadre_sin_deformar(0.0, 0.0).w, ancho);
     }
 
     #[test]

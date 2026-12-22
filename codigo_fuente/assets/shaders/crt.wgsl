@@ -14,7 +14,9 @@ var frame_sampler: sampler;
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let centered = in.uv * 2.0 - vec2<f32>(1.0, 1.0);
     let radius_squared = dot(centered, centered);
-    let curved = centered * (1.0 + radius_squared * 0.06);
+    // Dividir entre 1.06 pega el centro de cada borde a la ventana: solo se
+    // redondean las esquinas.
+    let curved = centered * (1.0 + radius_squared * 0.06) / 1.06;
     let uv = curved * 0.5 + vec2<f32>(0.5, 0.5);
     let dentro_de_pantalla =
         uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
