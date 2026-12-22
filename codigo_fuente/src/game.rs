@@ -1369,7 +1369,6 @@ impl Juego {
                 self.dibujar_imagen_evento(lienzo, id, 0.28)?;
             }
         }
-        self.dibujar_hud(lienzo, tiempo);
         if !self.modo_infinito {
             self.dibujar_flashback_especial(ctx, lienzo, tiempo)?;
         }
@@ -1493,11 +1492,63 @@ impl Juego {
         Ok(())
     }
 
-    fn dibujar_hud(&self, lienzo: &mut Canvas, tiempo: f32) {
+    /// Opacidad del HUD, que se dibuja por encima del filtro CRT: se atenúa
+    /// bajo los menús y desaparece cuando una escena cubre la pantalla.
+    fn opacidad_hud(&self) -> f32 {
+        match self.estado {
+            EstadoJuego::Transicion => 1.0,
+            EstadoJuego::Jugando => {
+                let cubierto = !self.modo_infinito
+                    && self
+                        .eventos
+                        .flashback_especial_actual(self.reloj_ms)
+                        .is_some();
+                if cubierto {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+            EstadoJuego::Pausa => 0.65,
+            EstadoJuego::GameOver => {
+                let caleidoscopio = self.eventos.mostrar_caleidoscopio_game_over()
+                    && self
+                        .animacion_caleidoscopio
+                        .as_ref()
+                        .is_some_and(|animacion| !animacion.terminada());
+                let cubierto = caleidoscopio
+                    || self.eventos.mostrar_despertar_game_over()
+                    || self.eventos.imagen_game_over(self.reloj_ms).is_some();
+                if cubierto {
+                    0.0
+                } else {
+                    0.7
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn dibujar_hud(&self, lienzo: &mut Canvas) {
+        let opacidad = self.opacidad_hud();
+        if opacidad <= 0.0 {
+            return;
+        }
+        let tiempo = (self.reloj_ms / 1000.0) as f32;
         let r = &self.recursos;
         let blanco = Color::from_rgb(255, 245, 255);
-        let sombra = Color::new(0.0, 0.0, 0.0, 0.6);
+        let sombra = Color::new(0.0, 0.0, 0.0, 0.6 * opacidad);
         let escala_ui = self.ajustes.escala_ui();
+        // ggez mezcla el texto como alfa premultiplicada: para atenuarlo hay
+        // que bajar también el RGB, no solo la opacidad.
+        let atenuado = |c: Color| {
+            Color::new(
+                c.r * opacidad,
+                c.g * opacidad,
+                c.b * opacidad,
+                c.a * opacidad,
+            )
+        };
         let texto_con_sombra =
             |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
                 let texto = r.texto(contenido, tamano * escala_ui);
@@ -1507,7 +1558,12 @@ impl Juego {
                         .dest(pos + Vec2::new(2.0, 2.0))
                         .color(sombra),
                 );
-                lienzo.draw(&texto, DrawParam::new().dest(pos).color(color));
+                lienzo.draw(
+                    &texto,
+                    DrawParam::new()
+                        .dest(pos)
+                        .color(atenuado(color)),
+                );
             };
 
         let titulo_nivel = if self.modo_infinito {
@@ -1515,13 +1571,13 @@ impl Juego {
         } else {
             format!("Nivel {}", self.nivel)
         };
-        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(18.0, 14.0), blanco);
+        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(40.0, 24.0), blanco);
         if self.modo_infinito && self.estado != EstadoJuego::GameOver {
             texto_con_sombra(
                 lienzo,
                 format!("Puntaje {}", self.puntaje),
                 22.0,
-                Vec2::new(18.0, 44.0),
+                Vec2::new(40.0, 54.0),
                 Color::from_rgb(255, 220, 120),
             );
         }
@@ -1535,8 +1591,8 @@ impl Juego {
         texto_con_sombra(
             lienzo,
             "DASH [SHIFT]".to_string(),
-            18.0,
-            Vec2::new(ANCHO as f32 - 150.0, 16.0),
+            22.0,
+            Vec2::new(ANCHO as f32 - 150.0, 26.0),
             color_dash,
         );
 
@@ -1551,7 +1607,7 @@ impl Juego {
                 lienzo,
                 format!("COMBO x{combo_visible}"),
                 24.0 * latido,
-                Vec2::new(ANCHO as f32 - 170.0, 42.0),
+                Vec2::new(ANCHO as f32 - 150.0, 54.0),
                 Color::from_rgb(255, 150, 230),
             );
         }
@@ -1723,7 +1779,12 @@ impl Juego {
         Ok(())
     }
 
-    fn dibujar_menu(&self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
+    fn dibujar_menu(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        interfaz: &mut Canvas,
+    ) -> GameResult {
         let imagen = if self.progreso.juego_completado {
             self.recursos
                 .fondo_menu_victoria
@@ -1770,9 +1831,9 @@ impl Juego {
             Color::from_rgba(27, 16, 43, 232),
             Color::from_rgb(220, 133, 255),
         )?;
-        lienzo.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
+        interfaz.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
         self.texto_centrado(
-            lienzo,
+            interfaz,
             "MR. PATI",
             64.0,
             80.0 + flotacion,
@@ -1797,11 +1858,11 @@ impl Juego {
             })
             .collect();
         let seleccion = self.seleccion_menu.min(opciones.len() - 1);
-        self.dibujar_lista(ctx, lienzo, &opciones, seleccion, 220.0)?;
+        self.dibujar_lista(ctx, interfaz, &opciones, seleccion, 220.0)?;
 
         if self.progreso.mejor_puntaje_infinito > 0 {
             self.texto_centrado(
-                lienzo,
+                interfaz,
                 format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito),
                 18.0,
                 514.0,
@@ -1809,14 +1870,32 @@ impl Juego {
             );
         }
         self.texto_centrado(
-            lienzo,
+            interfaz,
             "A/D o flechas: mover · ESPACIO: saltar (doble salto) · SHIFT: dash · S: agacharse",
-            15.0,
-            570.0,
-            Color::new(1.0, 1.0, 1.0, 0.75),
+            20.0,
+            556.0,
+            Color::new(1.0, 1.0, 1.0, 0.9),
         );
         Ok(())
     }
+}
+
+/// Zona lógica que debe abarcar la ventana para que la escena 4:3 quepa entera,
+/// centrada y a la misma escala en ambos ejes. Lo que sobra son franjas negras:
+/// laterales en pantallas panorámicas, horizontales en ventanas altas.
+fn encuadre_sin_deformar(ancho_ventana: f32, alto_ventana: f32) -> graphics::Rect {
+    let (ancho, alto) = (ANCHO as f32, ALTO as f32);
+    if ancho_ventana <= 0.0 || alto_ventana <= 0.0 {
+        return graphics::Rect::new(0.0, 0.0, ancho, alto);
+    }
+    let escala = (ancho_ventana / ancho).min(alto_ventana / alto);
+    let (visible_x, visible_y) = (ancho_ventana / escala, alto_ventana / escala);
+    graphics::Rect::new(
+        (ancho - visible_x) / 2.0,
+        (alto - visible_y) / 2.0,
+        visible_x,
+        visible_y,
+    )
 }
 
 impl EventHandler<GameError> for Juego {
@@ -1853,13 +1932,23 @@ impl EventHandler<GameError> for Juego {
         let coordenadas_logicas = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
         let mut escena = Canvas::from_image(ctx, self.imagen_escena.clone(), Color::BLACK);
         escena.set_screen_coordinates(coordenadas_logicas);
+        let (ancho_ventana, alto_ventana) = ctx.gfx.drawable_size();
+        let encuadre = encuadre_sin_deformar(ancho_ventana, alto_ventana);
+        // Textos y paneles van en su propia capa, sobre el fotograma ya
+        // filtrado: a 320x240 las letras pequeñas no se leen.
+        let mut interfaz = Canvas::from_frame(ctx, None);
+        interfaz.set_screen_coordinates(encuadre);
+        self.dibujar_hud(&mut interfaz);
 
         match self.estado {
             EstadoJuego::AdvertenciaFotosensibilidad => {
-                self.dibujar_advertencia_fotosensibilidad(ctx, &mut escena)?
+                self.dibujar_advertencia_fotosensibilidad(ctx, &mut interfaz)?
             }
-            EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena)?,
-            EstadoJuego::Ajustes => self.ajustes.dibujar(ctx, &mut escena, &self.recursos)?,
+            EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena, &mut interfaz)?,
+            EstadoJuego::Ajustes => {
+                self.ajustes
+                    .dibujar(ctx, &mut escena, &mut interfaz, &self.recursos)?
+            },
             EstadoJuego::IntroInfinito => {
                 self.dibujar_partida(ctx, &mut escena)?;
                 if let Some(intro) = &self.animacion_intro {
@@ -1871,13 +1960,13 @@ impl EventHandler<GameError> for Juego {
             EstadoJuego::Pausa => {
                 self.dibujar_partida(ctx, &mut escena)?;
                 self.velo(ctx, &mut escena, 0.6)?;
-                self.texto_centrado(&mut escena, "PAUSA", 56.0, 150.0, Color::WHITE);
+                self.texto_centrado(&mut interfaz, "PAUSA", 56.0, 150.0, Color::WHITE);
                 let opciones: Vec<(String, bool)> =
                     ["Continuar", "Ajustes", "Menú principal", "Salir"]
                         .iter()
                         .map(|t| (t.to_string(), true))
                         .collect();
-                self.dibujar_lista(ctx, &mut escena, &opciones, self.seleccion_pausa, 240.0)?;
+                self.dibujar_lista(ctx, &mut interfaz, &opciones, self.seleccion_pausa, 240.0)?;
             }
             EstadoJuego::GameOver => {
                 self.dibujar_partida(ctx, &mut escena)?;
@@ -1921,7 +2010,7 @@ impl EventHandler<GameError> for Juego {
                         },
                     )?;
                     self.texto_centrado(
-                        &mut escena,
+                        &mut interfaz,
                         "GAME OVER",
                         64.0,
                         200.0,
@@ -1929,7 +2018,7 @@ impl EventHandler<GameError> for Juego {
                     );
                     if self.modo_infinito {
                         self.texto_centrado(
-                            &mut escena,
+                            &mut interfaz,
                             format!(
                                 "Puntaje {}   ·   Récord {}",
                                 self.puntaje, self.progreso.mejor_puntaje_infinito
@@ -1942,14 +2031,14 @@ impl EventHandler<GameError> for Juego {
                     let pulso =
                         0.7 + 0.3 * (self.eventos.tiempo_game_over(self.reloj_ms) * 4.0).sin();
                     self.texto_centrado(
-                        &mut escena,
+                        &mut interfaz,
                         "ENTER / ESPACIO / R: reintentar desde el nivel 1",
                         22.0,
                         340.0,
                         con_alfa(Color::WHITE, pulso),
                     );
                     self.texto_centrado(
-                        &mut escena,
+                        &mut interfaz,
                         "ESC: menú principal",
                         18.0,
                         376.0,
@@ -1965,6 +2054,7 @@ impl EventHandler<GameError> for Juego {
                 crate::final_juego::dibujar(
                     ctx,
                     &mut escena,
+                    &mut interfaz,
                     &self.recursos,
                     tiempo,
                     self.jugador.color,
@@ -1975,11 +2065,12 @@ impl EventHandler<GameError> for Juego {
         escena.finish(ctx)?;
 
         let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
-        lienzo.set_screen_coordinates(coordenadas_logicas);
+        lienzo.set_screen_coordinates(encuadre);
         lienzo.set_sampler(graphics::Sampler::nearest_clamp());
         lienzo.set_shader(&self.shader_crt);
         lienzo.draw(&self.imagen_escena, DrawParam::default());
-        lienzo.finish(ctx)
+        lienzo.finish(ctx)?;
+        interfaz.finish(ctx)
     }
 
     fn key_down_event(
@@ -2121,6 +2212,28 @@ mod pruebas {
             .iter()
             .all(|e| matches!(e, Entidad::Perseguidor(_))));
         assert!(nivel.plataformas.iter().all(|p| !p.es_trampa));
+    }
+
+    #[test]
+    fn el_encuadre_conserva_la_proporcion() {
+        let (ancho, alto) = (ANCHO as f32, ALTO as f32);
+        for (ancho_ventana, alto_ventana) in [
+            (800.0, 600.0),
+            (1024.0, 768.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+            (600.0, 900.0),
+        ] {
+            let encuadre = encuadre_sin_deformar(ancho_ventana, alto_ventana);
+            let escala_x = ancho_ventana / encuadre.w;
+            let escala_y = alto_ventana / encuadre.h;
+            assert!((escala_x - escala_y).abs() < 1e-3, "misma escala en ambos ejes");
+            assert!(encuadre.w >= ancho - 1e-3 && encuadre.h >= alto - 1e-3);
+            assert!((encuadre.x + encuadre.w / 2.0 - ancho / 2.0).abs() < 1e-3);
+            assert!((encuadre.y + encuadre.h / 2.0 - alto / 2.0).abs() < 1e-3);
+        }
+        // Ventana minimizada: sin divisiones por cero.
+        assert_eq!(encuadre_sin_deformar(0.0, 0.0).w, ancho);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use ggez::conf::{FullscreenType, WindowMode};
 use ggez::glam::Vec2;
-use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextLayout};
+use ggez::graphics::{
+    self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextAlign, TextLayout,
+};
 use ggez::{Context, GameResult};
 use std::io::{Read, Write};
 
@@ -181,6 +183,7 @@ impl Ajustes {
     pub fn dibujar(
         &self,
         ctx: &mut Context,
+        escena: &mut Canvas,
         lienzo: &mut Canvas,
         recursos: &crate::assets::Recursos,
     ) -> GameResult {
@@ -191,6 +194,9 @@ impl Ajustes {
             graphics::Rect::new(0.0, 0.0, 800.0, 600.0),
             Color::from_rgba(12, 7, 24, 242),
         )?;
+        escena.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
+
+        let mut fondo = MeshBuilder::new();
         agregar_panel_pixel(
             &mut fondo,
             escalar_rect(graphics::Rect::new(70.0, 54.0, 660.0, 492.0), escala),
@@ -228,6 +234,7 @@ impl Ajustes {
             escalar_punto(Vec2::new(400.0, 78.0), escala),
             34.0 * escala,
             Color::from_rgb(255, 225, 130),
+            TextAlign::Middle,
         );
         let etiquetas = [
             "RESOLUCIÓN",
@@ -238,7 +245,8 @@ impl Ajustes {
             "VOLVER",
         ];
         for (opcion, etiqueta) in etiquetas.iter().enumerate() {
-            let y = 145.0 + opcion as f32 * 54.0;
+            // Centro vertical de la fila; los textos se anclan a sus bordes internos.
+            let y = 154.0 + opcion as f32 * 54.0;
             let color = if opcion == self.seleccion {
                 Color::WHITE
             } else {
@@ -251,6 +259,7 @@ impl Ajustes {
                 escalar_punto(Vec2::new(132.0, y), escala),
                 17.0 * escala,
                 color,
+                TextAlign::Begin,
             );
             dibujar_texto(
                 lienzo,
@@ -263,6 +272,7 @@ impl Ajustes {
                 } else {
                     Color::from_rgb(156, 239, 211)
                 },
+                TextAlign::End,
             );
         }
         dibujar_texto(
@@ -270,8 +280,9 @@ impl Ajustes {
             recursos,
             "FLECHAS: NAVEGAR / CAMBIAR     ENTER: CAMBIAR     ESC: VOLVER",
             escalar_punto(Vec2::new(400.0, 504.0), escala),
-            12.0 * escala,
+            18.0 * escala,
             Color::from_rgb(174, 158, 191),
+            TextAlign::Middle,
         );
         Ok(())
     }
@@ -361,9 +372,13 @@ fn dibujar_texto(
     posicion: Vec2,
     tamano: f32,
     color: Color,
+    alineacion: TextAlign,
 ) {
     let mut texto = recursos.texto(contenido, tamano);
-    texto.set_layout(TextLayout::center());
+    texto.set_layout(TextLayout {
+        h_align: alineacion,
+        v_align: TextAlign::Middle,
+    });
     let sombra = DrawParam::new()
         .dest(posicion + Vec2::new(2.0, 2.0))
         .color(Color::from_rgba(0, 0, 0, 220));

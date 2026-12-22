@@ -54,6 +54,7 @@ const ACENTOS: [f32; 5] = [0.0, 0.08, -0.08, 0.5, 0.58];
 pub fn dibujar(
     ctx: &mut Context,
     lienzo: &mut Canvas,
+    interfaz: &mut Canvas,
     recursos: &Recursos,
     tiempo: f32,
     color_personaje: Color,
@@ -61,7 +62,7 @@ pub fn dibujar(
     if tiempo < DURACION_ANIMACION_S {
         dibujar_despertar(ctx, lienzo, tiempo, color_personaje)
     } else {
-        dibujar_creditos(ctx, lienzo, recursos, tiempo - DURACION_ANIMACION_S, color_personaje)
+        dibujar_creditos(ctx, lienzo, interfaz, recursos, tiempo - DURACION_ANIMACION_S, color_personaje)
     }
 }
 
@@ -1044,7 +1045,7 @@ fn vineta(v: &mut Vec<Forma>, f: &Fase, w: f32, h: f32) {
 // Créditos
 // ===========================================================================
 
-fn dibujar_creditos(ctx: &mut Context, lienzo: &mut Canvas, recursos: &Recursos, tiempo: f32, color_personaje: Color) -> GameResult {
+fn dibujar_creditos(ctx: &mut Context, lienzo: &mut Canvas, interfaz: &mut Canvas, recursos: &Recursos, tiempo: f32, color_personaje: Color) -> GameResult {
     let indice = (tiempo / DURACION_GIF_S) as usize % RECUERDOS.len();
     let turno = tiempo % DURACION_GIF_S;
     let marco = graphics::Rect::new(175.0, 118.0, 450.0, 300.0);
@@ -1083,16 +1084,16 @@ fn dibujar_creditos(ctx: &mut Context, lienzo: &mut Canvas, recursos: &Recursos,
     lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
 
     let (rol, nombre) = CREDITOS[indice % CREDITOS.len()];
-    dibujar_texto(lienzo, recursos, "UNA PRODUCCIÓN INDEPENDIENTE", 18.0, 38.0, Color::from_rgb(190, 160, 110));
-    dibujar_texto(lienzo, recursos, "MR PATI", 32.0, 72.0, Color::from_rgb(247, 242, 230));
-    dibujar_texto(lienzo, recursos, rol, 22.0, 464.0, Color::from_rgb(232, 205, 153));
-    dibujar_texto(lienzo, recursos, nombre, 25.0, 500.0, Color::from_rgb(247, 242, 230));
+    dibujar_texto(interfaz, recursos, "UNA PRODUCCIÓN INDEPENDIENTE", 18.0, 44.0, Color::from_rgb(190, 160, 110));
+    dibujar_texto(interfaz, recursos, "MR PATI", 32.0, 72.0, Color::from_rgb(247, 242, 230));
+    dibujar_texto(interfaz, recursos, rol, 22.0, 464.0, Color::from_rgb(232, 205, 153));
+    dibujar_texto(interfaz, recursos, nombre, 25.0, 500.0, Color::from_rgb(247, 242, 230));
     dibujar_texto(
-        lienzo,
+        interfaz,
         recursos,
         format!("RECUERDO {:02} / {:02}", indice + 1, RECUERDOS.len()),
-        14.0,
-        552.0,
+        18.0,
+        546.0,
         Color::from_rgb(190, 160, 110),
     );
     Ok(())

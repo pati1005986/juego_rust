@@ -138,11 +138,20 @@ impl Recursos {
 
     /// Texto con la fuente del juego (o la integrada de ggez si no hay).
     pub fn texto(&self, contenido: impl Into<String>, tamano: f32) -> Text {
-        let mut fragmento = TextFragment::new(contenido).scale(PxScale::from(tamano));
-        if let Some(nombre) = self.fuente {
-            fragmento = fragmento.font(nombre);
+        let escala = PxScale::from(tamano);
+        let Some(nombre) = self.fuente else {
+            return Text::new(TextFragment::new(contenido).scale(escala));
+        };
+        let mut texto = Text::default();
+        for (es_trama, tramo) in separar_tramas(&contenido.into()) {
+            let fragmento = TextFragment::new(tramo).scale(escala);
+            texto.add(if es_trama {
+                fragmento
+            } else {
+                fragmento.font(nombre)
+            });
         }
-        Text::new(fragmento)
+        texto
     }
 
     pub fn imagen_evento(&self, id: u32, ahora_ms: f64) -> Option<&Image> {
@@ -190,6 +199,21 @@ impl Recursos {
     }
 }
 
+/// Separa los bloques `▒` y `▓` de los flashbacks del resto del texto: la
+/// fuente pixel no los incluye y se dibujan con la integrada de ggez.
+fn separar_tramas(contenido: &str) -> Vec<(bool, String)> {
+    let mut tramos: Vec<(bool, String)> = Vec::new();
+    for caracter in contenido.chars() {
+        let es_trama = matches!(caracter, '▒' | '▓');
+        match tramos.last_mut() {
+            Some((tipo, tramo)) if *tipo == es_trama => tramo.push(caracter),
+            _ => tramos.push((es_trama, caracter.to_string())),
+        }
+    }
+    tramos
+}
+
+/// Usa `principal.ttf` si está disponible; si no, ggez usa su fuente integrada.
 fn cargar_fuente(ctx: &mut Context) -> Option<&'static str> {
     if !ctx.fs.exists(rutas::FUENTE_PRINCIPAL) {
         return None;
@@ -463,6 +487,19 @@ mod pruebas {
                 .expect("deben poder decodificarse sus fotogramas");
             assert!(frames.len() > 1, "{ruta} debe ser animado");
         }
+    }
+
+    #[test]
+    fn las_tramas_se_separan_del_texto() {
+        assert_eq!(
+            separar_tramas("ñu▓ a"),
+            [
+                (false, "ñu".to_string()),
+                (true, "▓".to_string()),
+                (false, " a".to_string()),
+            ]
+        );
+        assert!(separar_tramas("").is_empty());
     }
 
     #[test]
