@@ -46,6 +46,10 @@ pub const NIVEL_TRAMPAS: u32 = 10;
 pub const NIVEL_SALTOS_LARGOS: u32 = 17;
 pub const NIVEL_DESPERTAR: u32 = 31;
 pub const NIVEL_FINAL: u32 = 30;
+
+fn debe_mostrar_victoria(nivel_completado: u32, modo_infinito: bool) -> bool {
+    !modo_infinito && nivel_completado == NIVEL_FINAL
+}
 /// Nivel "estético" fijo del modo infinito (saturación y opacidad).
 const NIVEL_VISUAL_INFINITO: u32 = 1;
 
@@ -420,6 +424,7 @@ pub enum EstadoJuego {
     Menu,
     Ajustes,
     IntroInfinito,
+    Cansancio,
     Jugando,
     Transicion,
     Pausa,
@@ -501,6 +506,7 @@ pub struct Juego {
     eventos: EventosVisuales,
     animacion_caleidoscopio: Option<AnimacionCaleidoscopio>,
     animacion_intro: Option<crate::intro::IntroInfinito>,
+    animacion_cansancio: Option<crate::cansancio::AnimacionCansancio>,
     entrada: EntradaJugador,
     sonidos_pendientes: Vec<Sonido>,
     ultimo_toque_abajo_ms: Option<f64>,
@@ -588,6 +594,7 @@ impl Juego {
             eventos: EventosVisuales::default(),
             animacion_caleidoscopio: None,
             animacion_intro: None,
+            animacion_cansancio: None,
             entrada: EntradaJugador::default(),
             sonidos_pendientes: Vec::new(),
             ultimo_toque_abajo_ms: None,
@@ -636,8 +643,15 @@ impl Juego {
         } else {
             None
         };
+        self.animacion_cansancio = if self.nivel == 30 {
+            Some(crate::cansancio::AnimacionCansancio::default())
+        } else {
+            None
+        };
         self.estado = if self.animacion_intro.is_some() {
             EstadoJuego::IntroInfinito
+        } else if self.animacion_cansancio.is_some() {
+            EstadoJuego::Cansancio
         } else {
             EstadoJuego::Jugando
         };
@@ -718,6 +732,17 @@ impl Juego {
                     intro.actualizar(DT);
                     if intro.terminada() {
                         self.animacion_intro = None;
+                        self.estado = EstadoJuego::Jugando;
+                    }
+                } else {
+                    self.estado = EstadoJuego::Jugando;
+                }
+            }
+            EstadoJuego::Cansancio => {
+                if let Some(cansancio) = &mut self.animacion_cansancio {
+                    cansancio.actualizar(DT);
+                    if cansancio.terminada() {
+                        self.animacion_cansancio = None;
                         self.estado = EstadoJuego::Jugando;
                     }
                 } else {
@@ -987,9 +1012,10 @@ impl Juego {
         for entidad in &mut self.entidades {
             entidad.soltar_jugador(&mut self.jugador);
         }
+        let nivel_completado = self.nivel;
         self.nivel += 1;
 
-        if !self.modo_infinito && self.nivel >= NIVEL_FINAL {
+        if debe_mostrar_victoria(nivel_completado, self.modo_infinito) {
             self.nivel = NIVEL_FINAL;
             self.estado = EstadoJuego::Victoria;
             self.progreso.juego_completado = true;
@@ -1016,12 +1042,19 @@ impl Juego {
         self.intensidad_shake = self.intensidad_shake.max(4.0);
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.sonidos_pendientes.push(Sonido::Transicion);
-        self.transicion_nivel = Some(TransicionNivel {
-            tiempo: 0.0,
-            duracion: crate::transicion::duracion(self.modo_infinito),
-            escena_anterior,
-        });
-        self.estado = EstadoJuego::Transicion;
+        if self.nivel == 30 {
+            self.transicion_nivel = None;
+            self.animacion_cansancio = Some(crate::cansancio::AnimacionCansancio::default());
+            self.estado = EstadoJuego::Cansancio;
+        } else {
+            self.animacion_cansancio = None;
+            self.transicion_nivel = Some(TransicionNivel {
+                tiempo: 0.0,
+                duracion: crate::transicion::duracion(self.modo_infinito),
+                escena_anterior,
+            });
+            self.estado = EstadoJuego::Transicion;
+        }
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, self.modo_infinito);
         if self
@@ -1936,6 +1969,12 @@ impl EventHandler<GameError> for Juego {
                     intro.dibujar(ctx, &mut escena, &self.recursos)?;
                 }
             }
+            EstadoJuego::Cansancio => {
+                self.dibujar_partida(ctx, &mut escena)?;
+                if let Some(cansancio) = &self.animacion_cansancio {
+                    cansancio.dibujar(ctx, &mut escena)?;
+                }
+            }
             EstadoJuego::Jugando => self.dibujar_partida(ctx, &mut escena)?,
             EstadoJuego::Transicion => self.dibujar_partida(ctx, &mut escena)?,
             EstadoJuego::Pausa => {
@@ -2154,6 +2193,19 @@ impl EventHandler<GameError> for Juego {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn el_nivel_29_deja_entrar_al_nivel_30_con_cansancio() {
+        assert!(!debe_mostrar_victoria(29, false));
+        assert_eq!(crate::cansancio::AnimacionCansancio::default().terminada(), false);
+    }
+
+    #[test]
+    fn victoria_solo_al_completar_el_nivel_30() {
+        assert!(!debe_mostrar_victoria(29, false));
+        assert!(debe_mostrar_victoria(30, false));
+        assert!(!debe_mostrar_victoria(30, true));
+    }
 
     #[test]
     fn dificultad_de_historia_respeta_topes() {

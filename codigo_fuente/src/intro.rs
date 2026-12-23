@@ -328,14 +328,16 @@ fn wav_esnifada() -> Vec<u8> {
         let ruido = semilla as f32 / u32::MAX as f32 * 2.0 - 1.0;
 
         // (inicio, duración, volumen) de cada inhalación.
-        let mut envolvente = 0.0;
-        let mut progreso = 0.0;
-        for (inicio, duracion, volumen) in [(0.12, 0.85, 1.0), (1.08, 0.24, 0.7)] {
+        let mut envolvente = 0.0_f32;
+        let mut progreso = 0.0_f32;
+        for (inicio, duracion, volumen) in
+            [(0.12_f32, 0.85_f32, 1.0_f32), (1.08_f32, 0.24_f32, 0.7_f32)]
+        {
             let p = (t - inicio) / duracion;
-            if (0.0..1.0).contains(&p) {
-                let ataque = (p / 0.12).min(1.0);
-                let corte = ((1.0 - p) / 0.08).min(1.0);
-                envolvente = volumen * ataque * corte * (0.65 + 0.35 * p);
+            if (0.0_f32..1.0_f32).contains(&p) {
+                let ataque = (p / 0.12_f32).min(1.0_f32);
+                let corte = ((1.0_f32 - p) / 0.08_f32).min(1.0_f32);
+                envolvente = volumen * ataque * corte * (0.65_f32 + 0.35_f32 * p);
                 progreso = p;
             }
         }
