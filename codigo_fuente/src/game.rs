@@ -44,8 +44,8 @@ const MARGEN_SALTO_SEGURO: i32 = 20;
 /// Hitos de progresión por nivel.
 pub const NIVEL_TRAMPAS: u32 = 10;
 pub const NIVEL_SALTOS_LARGOS: u32 = 17;
-pub const NIVEL_DESPERTAR: u32 = 30;
-pub const NIVEL_FINAL: u32 = 40;
+pub const NIVEL_DESPERTAR: u32 = 31;
+pub const NIVEL_FINAL: u32 = 30;
 /// Nivel "estético" fijo del modo infinito (saturación y opacidad).
 const NIVEL_VISUAL_INFINITO: u32 = 1;
 
