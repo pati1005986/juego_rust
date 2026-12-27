@@ -41,6 +41,23 @@ const CARAS_MIN: f32 = 6.0;
 const CARAS_MAX: f32 = 68.0;
 const GOTAS_MAX: usize = 170;
 
+// Espiral de caras (estilo Uzumaki).
+const NIVEL_ESPIRAL: u32 = 20;
+const BRAZOS_ESPIRAL: usize = 13;
+/// Ángulo entre dos caras seguidas de un mismo brazo (radianes).
+const PASO_ANGULAR_ESPIRAL: f32 = 0.27;
+/// Cuánto encoge la distancia entre una cara y la siguiente (escala logarítmica).
+const PASO_RADIAL_ESPIRAL: f32 = 0.4;
+/// Tamaño de cada cara respecto a su distancia al centro (más = más apretadas).
+const TAMANO_ESPIRAL: f32 = 0.2;
+/// Caras por segundo que cada brazo traga hacia el centro.
+const VELOCIDAD_ESPIRAL: f32 = 0.45;
+/// Cuánto se retuerce y se estira cada cara al ser jalada.
+const TORSION_ESPIRAL: f32 = 0.8;
+const ESTIRON_ESPIRAL: f32 = 1.12;
+/// Radio (px) en el que las caras desaparecen dentro del vacío central.
+const RADIO_VACIO_ESPIRAL: f32 = 45.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ParticulaAbstracta {
     pub posicion: Vec2,
@@ -90,6 +107,9 @@ pub fn dibujar(
             cantidad_particulas,
             particulas,
         )?;
+    }
+    if !infinito && nivel >= NIVEL_ESPIRAL {
+        dibujar_espiral_llanto(malla, tiempo, nivel, gris)?;
     }
     Ok(())
 }
@@ -866,6 +886,8 @@ struct CaraLluvia {
     indiv: u32,
     /// Fase individual (0..TAU), distinta incluso entre caras del mismo sprite.
     fase: f32,
+    /// `Some(luz)` si la espiral la atrapó (0 = en el vacío, 1 = lejos).
+    hundida: Option<f32>,
 }
 
 fn area_visible(centro: Vec2, extension: f32) -> bool {
@@ -926,7 +948,12 @@ fn dibujar_lluvia(
     } else {
         CARAS_MAX as usize
     };
-    let cantidad = ((CARAS_MIN + p * (CARAS_MAX - CARAS_MIN)) as usize).min(max_caras);
+    // Desde el nivel 20 las caras dejan de llover: pasan a la espiral.
+    let cantidad = if nivel >= NIVEL_ESPIRAL {
+        0
+    } else {
+        ((CARAS_MIN + p * (CARAS_MAX - CARAS_MIN)) as usize).min(max_caras)
+    };
 
     let caras: Vec<CaraLluvia> = (0..cantidad)
         .map(|i| {
@@ -963,6 +990,7 @@ fn dibujar_lluvia(
                 grados: ANGULOS_CARA[cuadro],
                 indiv: i as u32,
                 fase,
+                hundida: None,
             }
         })
         .collect();
@@ -1332,11 +1360,17 @@ fn dibujar_cara(
     let semilla = semilla_sprite(c.tam, c.k6);
     let fase = fase_sprite(semilla);
     let hue = hue_sprite(semilla);
-    let alfa_g = a255(ALFA_CARA[c.tam]);
+    let atrapada = c.hundida.is_some();
+    let luz = c.hundida.unwrap_or(1.0);
+    let alfa_g = if atrapada { luz } else { a255(ALFA_CARA[c.tam]) };
     // Alpha de cada elemento = su alpha propio x alpha de profundidad.
     let al = |v: f32| a255(v) * alfa_g;
 
-    let ex = expresion_cara(tiempo, c.indiv, c.fase, distorsion);
+    let ex = if atrapada {
+        expresion_sollozo(tiempo, c.fase)
+    } else {
+        expresion_cara(tiempo, c.indiv, c.fase, distorsion)
+    };
     // Los detalles finos solo se dibujan en las caras grandes.
     let detalle = r >= 30.0;
 
@@ -1350,18 +1384,34 @@ fn dibujar_cara(
     let centro = c.centro + sacudida;
 
     let (sin_r, cos_r) = c.grados.to_radians().sin_cos();
-    let local = |x: f32, y: f32| centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r);
+    let local = |x: f32, y: f32| {
+        let punto = centro + Vec2::new(x * cos_r + y * sin_r, -x * sin_r + y * cos_r);
+        if atrapada {
+            torcer(punto, c.centro)
+        } else {
+            punto
+        }
+    };
     let u = |dx: f32, dy: f32| local(dx * r, dy * r);
     let elip = |p: Vec2, rx: f32, ry: f32| elipse_rotada(p, rx, ry.max(0.5), c.grados);
 
     let g = (r / 11.0).floor().max(2.0);
     let borde = (g - 1.0).max(2.0);
-    let piel = hsv(hue, 0.62, 0.98, gris);
+    let mut piel = hsv(hue, 0.62, 0.98, gris);
+    if atrapada {
+        // Mismo color, pero lívido y cada vez más oscuro hacia el centro.
+        let livido = mezclar(piel, desaturar(Color::from_rgb(190, 195, 200), gris), 0.75);
+        piel = mezclar(tinta(gris), livido, 0.25 + 0.75 * luz);
+    }
     let pop = hsv(hue + 0.5, 0.9, 1.0, gris);
     let iris = hsv(hue + 0.33, 0.8, 0.9, gris);
     let ink = tinta(gris);
     let blanco = desaturar(Color::from_rgb(255, 255, 255), gris);
-    let interior = desaturar(Color::from_rgb(70, 10, 40), gris);
+    let interior = if atrapada {
+        Color::BLACK
+    } else {
+        desaturar(Color::from_rgb(70, 10, 40), gris)
+    };
     let rosa_lengua = desaturar(Color::from_rgb(240, 90, 120), gris);
     let e = estilo as f32;
 
@@ -1446,7 +1496,7 @@ fn dibujar_cara(
     malla.polygon(DrawMode::stroke(g), &pts, con_alfa(ink, al(255.0)))?;
 
     // Mejillas de color complementario (se suben e hinchan al sonreír).
-    for dx in [-0.62, 0.66] {
+    for dx in [-0.62, 0.66].into_iter().filter(|_| !atrapada) {
         malla.circle(
             DrawMode::fill(),
             u(dx, 0.28 - 0.10 * ex.mejillas),
@@ -1488,7 +1538,8 @@ fn dibujar_cara(
         let idx = indice as f32;
         let dx = dx0 + lado * (fase + idx).sin() * 0.14 * distorsion;
         let dy = dy0 + (fase * 1.3 + idx).cos() * 0.12 * distorsion;
-        let er = (rel * r * (1.0 + lado * 0.25 * distorsion))
+        let agrandado = if atrapada { 1.05 } else { 1.0 };
+        let er = (rel * agrandado * r * (1.0 + lado * 0.25 * distorsion))
             .floor()
             .max(3.0);
         let (ox, oy) = (dx * r, dy * r);
@@ -1509,6 +1560,37 @@ fn dibujar_cara(
                 local(ox + co * er, oy + y)
             })
             .collect();
+        if atrapada {
+            // Ojos completamente negros, con un punto de brillo y llanto oscuro.
+            let negro = con_alfa(Color::BLACK, al(255.0));
+            malla.polygon(DrawMode::fill(), &forma, negro)?;
+            malla.circle(
+                DrawMode::fill(),
+                local(ox - lado * er * 0.2, oy - er * 0.2),
+                (er * 0.13).max(1.0),
+                TOL,
+                con_alfa(blanco, al(230.0)),
+            )?;
+            let fin = 0.55 + 0.20 * (tiempo * 0.8 + c.fase + idx).sin();
+            malla.line(
+                &[
+                    local(ox, oy + ry * 0.8),
+                    local(ox * 1.12, 0.35 * r),
+                    local(ox * 1.04, fin * r),
+                ],
+                (r * 0.06).max(1.0),
+                negro,
+            )?;
+            let caida = (tiempo * 0.7 + c.fase + idx * 0.4).rem_euclid(1.0);
+            malla.circle(
+                DrawMode::fill(),
+                local(ox * 1.08, (0.15 + caida * (fin - 0.15)) * r),
+                (r * 0.09).max(1.0),
+                TOL,
+                negro,
+            )?;
+            continue;
+        }
         malla.polygon(DrawMode::fill(), &forma, con_alfa(blanco, al(255.0)))?;
 
         // Pupila: sigue la mirada y converge hacia la nariz si hay bizquera.
@@ -1736,6 +1818,11 @@ fn dibujar_cara(
         }
     }
 
+    // Las atrapadas no posan ni piensan: sin mano ni burbujas.
+    if atrapada {
+        return Ok(());
+    }
+
     // Mano en la barbilla: acompaña a la mandíbula cuando se abre.
     let mano = u(0.26, 0.95 + mandibula);
     let mr = (r * 0.32).floor();
@@ -1787,6 +1874,121 @@ fn dibujar_cara(
         )?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Espiral de caras sollozando (nivel 20 en adelante)
+// ---------------------------------------------------------------------------
+
+/// Las caras de la lluvia, ahora atrapadas en brazos logarítmicos que giran y
+/// se hunden. El tamaño es proporcional a la distancia al centro.
+fn dibujar_espiral_llanto(
+    malla: &mut MeshBuilder,
+    tiempo: f32,
+    nivel: u32,
+    gris: f32,
+) -> GameResult {
+    // 0.65 al entrar en el nivel 20; 1.0 a partir del 30.
+    let fuerza = 0.65 + 0.35 * (nivel.saturating_sub(NIVEL_ESPIRAL) as f32 / 10.0).min(1.0);
+    let centro = centro_pantalla();
+    let radio_max = ancho().hypot(alto()) * 0.5 * 1.15;
+
+    // Velo oscuro que apaga el resto del fondo.
+    malla.rectangle(
+        DrawMode::fill(),
+        Rect::new(0.0, 0.0, ancho(), alto()),
+        Color::new(0.0, 0.0, a255(8.0), 0.45 * fuerza),
+    )?;
+
+    let avance = tiempo * VELOCIDAD_ESPIRAL;
+    let paso = avance.floor();
+    let frac = avance - paso;
+    let filas = ((radio_max / RADIO_VACIO_ESPIRAL).ln() / PASO_RADIAL_ESPIRAL).ceil() as u32;
+
+    // De fuera hacia dentro: cada cara tapa la barbilla de la anterior, no sus ojos.
+    for j in 0..filas {
+        let s = j as f32 + frac;
+        let distancia = radio_max * (-PASO_RADIAL_ESPIRAL * s).exp();
+        if distancia < RADIO_VACIO_ESPIRAL {
+            continue;
+        }
+        let cercania = suave((distancia - RADIO_VACIO_ESPIRAL) / 170.0);
+        // Identidad estable: la cara conserva color y ritmo mientras avanza.
+        let id = j.wrapping_sub(paso as u32);
+
+        for brazo in 0..BRAZOS_ESPIRAL {
+            let angulo = brazo as f32 * TAU / BRAZOS_ESPIRAL as f32
+                + s * PASO_ANGULAR_ESPIRAL
+                + tiempo * 0.08;
+            let fuera = Vec2::new(angulo.cos(), angulo.sin());
+            let posicion = centro + fuera * distancia;
+            let r = distancia * TAMANO_ESPIRAL;
+            if !area_visible(posicion, r * 2.0) {
+                continue;
+            }
+            let semilla = id
+                .wrapping_mul(BRAZOS_ESPIRAL as u32)
+                .wrapping_add(brazo as u32);
+            let n = |k: u32| ruido(semilla.wrapping_mul(16).wrapping_add(k + 500_000));
+            let cara = CaraLluvia {
+                tam: ((n(0) * 3.0) as usize).min(2),
+                k6: ((n(1) * NUM_HUES_CARA as f32) as usize).min(NUM_HUES_CARA - 1),
+                centro: posicion,
+                r,
+                alto_sprite: r * 3.7,
+                vy: 0.0,
+                // La barbilla apunta al centro.
+                grados: (-fuera.x).atan2(-fuera.y).to_degrees(),
+                indiv: semilla,
+                fase: n(2) * TAU,
+                hundida: Some(cercania),
+            };
+            dibujar_cara(malla, &cara, tiempo, 0, 0.2, gris)?;
+        }
+    }
+
+    // Vacío central: discos negros superpuestos, con borde difuso.
+    let latido = 1.0 + 0.08 * (tiempo * 2.2).sin();
+    for k in 0..6 {
+        malla.circle(
+            DrawMode::fill(),
+            centro,
+            RADIO_VACIO_ESPIRAL * (1.9 - 0.22 * k as f32) * latido,
+            TOL,
+            Color::new(0.0, 0.0, 0.0, 0.35),
+        )?;
+    }
+    Ok(())
+}
+
+fn centro_pantalla() -> Vec2 {
+    Vec2::new(ancho() * 0.5, alto() * 0.5)
+}
+
+/// Deforma un punto de una cara atrapada: lo que está más cerca del centro
+/// que la propia cara se estira hacia dentro y se adelanta en el giro.
+fn torcer(punto: Vec2, cara: Vec2) -> Vec2 {
+    let centro = centro_pantalla();
+    let d_cara = (cara - centro).length().max(1.0);
+    let v = punto - centro;
+    let proporcion = (v.length() / d_cara).max(0.05);
+    let angulo = v.y.atan2(v.x) - TORSION_ESPIRAL * proporcion.ln();
+    centro + Vec2::new(angulo.cos(), angulo.sin()) * d_cara * proporcion.powf(ESTIRON_ESPIRAL)
+}
+
+/// Mueca de las caras atrapadas: sorpresa y sollozo, con cejas de angustia.
+fn expresion_sollozo(tiempo: f32, fase: f32) -> Expresion {
+    let espasmo = (tiempo * 3.0 + fase).sin() * 0.5 + 0.5;
+    Expresion {
+        abierta: 0.55 + 0.45 * espasmo,
+        ancho: 0.20,
+        sonrisa: -0.8,
+        ceja_h: [-0.66 - 0.08 * espasmo; 2],
+        ceja_k: [-1.0, -1.0],
+        apertura: [1.25, 1.25],
+        temblor: 0.8,
+        ..Expresion::NEUTRA
+    }
 }
 
 // ---------------------------------------------------------------------------
