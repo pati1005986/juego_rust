@@ -224,6 +224,7 @@ impl Jugador {
     pub const FACTOR_VELOCIDAD_POTENCIADA: f32 = 1.4;
     pub const FACTOR_DASH_POTENCIADO: f32 = 1.6;
     const VIDA_PARTICULA: i32 = 18;
+    const VIDA_ESTELA: i32 = 14;
     const MAX_PARTICULAS: usize = 120;
     /// Mitad del alto de pie: el dibujo usa el centro del cuerpo como origen.
     const MEDIO_ALTO: f32 = 35.0;
@@ -373,6 +374,8 @@ impl Jugador {
             self.paranoico = false;
             self.desesperado = false;
             self.cansado = false;
+        } else {
+            self.rastro.clear();
         }
     }
 
@@ -507,7 +510,7 @@ impl Jugador {
             self.vel_x = self.dash_direccion as f32 * Self::DASH_VELOCIDAD * factor_dash;
             self.vel_y = 0.0;
             self.dash_restante -= 1;
-            if self.rastro.len() < 12 {
+            if self.euforico && self.rastro.len() < 12 {
                 self.rastro.push(Rastro {
                     rect: self.rect,
                     vida: Self::RASTRO_FRAMES,
@@ -895,6 +898,19 @@ impl Jugador {
             self.contador_derrape = 0;
         }
 
+        // Estela retro: una "foto" cada pocos pasos al correr o saltar.
+        let paso_actual = (ahora / MS_POR_PASO).round() as i32;
+        if self.euforico
+            && !en_dash
+            && paso_actual % 3 == 0
+            && (self.vel_x.abs() > 3.0 || !self.en_suelo)
+        {
+            self.rastro.push(Rastro {
+                rect: self.rect,
+                vida: Self::VIDA_ESTELA,
+            });
+        }
+
         // Parpadeo y mirada ociosa.
         if !self.euforico && !self.parpadeando && ahora >= self.proximo_parpadeo_ms {
             self.parpadeando = true;
@@ -1199,12 +1215,15 @@ impl Jugador {
 
     /// Rastro del dash y polvo: van en el lote de mallas del mundo.
     pub fn dibujar_efectos(&self, malla: &mut MeshBuilder, gris: f32) -> GameResult {
-        let (base, oscuro, claro, _) = self.paleta(gris);
         for p in &self.particulas {
             let factor = p.vida as f32 / Self::VIDA_PARTICULA as f32;
             let tam = (p.tam * factor).max(1.0);
-            let color = if factor > 0.5 { claro } else { oscuro };
-            let color = mezclar_polvo(color, base);
+            let color = if self.euforico {
+                // Chispas de neón exclusivas del modo infinito.
+                neon(self.reloj_ms / 900.0 + factor * 0.4)
+            } else {
+                desaturar(self.color, gris)
+            };
             let px = ((p.x - tam / 2.0) / TAMANO_PIXEL).round() * TAMANO_PIXEL;
             let py = ((p.y - tam / 2.0) / TAMANO_PIXEL).round() * TAMANO_PIXEL;
             malla.rectangle(
@@ -1229,7 +1248,23 @@ impl Jugador {
     ) -> GameResult {
         let mut malla = MeshBuilder::new();
         self.construir_cuerpo(&mut malla, gris)?;
-        let cuerpo = Mesh::from_data(ctx, malla.build());
+        let datos = malla.build();
+        let blancos: Vec<graphics::Vertex> = datos
+            .vertices
+            .iter()
+            .map(|v| graphics::Vertex {
+                color: [1.0; 4],
+                ..*v
+            })
+            .collect();
+        let silueta = Mesh::from_data(
+            ctx,
+            graphics::MeshData {
+                vertices: &blancos,
+                indices: datos.indices,
+            },
+        );
+        let cuerpo = Mesh::from_data(ctx, datos);
 
         // Igual que en Python: volumen constante y sin escalar otra vez al agacharse.
         let sy = self.escala_y.clamp(0.08, 1.3);
@@ -1248,18 +1283,52 @@ impl Jugador {
                 pie_y as f32 - Self::MEDIO_ALTO * sy + desplazamiento.y,
             )
         };
-        // Rastro del dash: copias del cuerpo que se desvanecen.
-        for rastro in &self.rastro {
-            let alfa = rastro.vida as f32 / Self::RASTRO_FRAMES as f32 * 0.47 * self.opacidad;
-            lienzo.draw(
-                &cuerpo,
-                DrawParam::new()
-                    .dest(posicion(rastro.rect.centro_x(), rastro.rect.abajo()))
-                    .rotation(rotacion)
-                    .scale(Vec2::new(sx, sy))
-                    .color(Color::new(1.0, 1.0, 1.0, alfa)),
-            );
+        let parametros = |destino: Vec2, color: Color| {
+            DrawParam::new()
+                .dest(destino)
+                .rotation(rotacion)
+                .scale(Vec2::new(sx, sy))
+                .color(color)
+        };
+
+        if self.euforico {
+            // Todo el neón se suma a la luz del fondo.
+            let mezcla_previa = lienzo.blend_mode();
+            lienzo.set_blend_mode(graphics::BlendMode::ADD);
+            let tiempo = self.reloj_ms / 1400.0;
+            let tinte = |fase: f32, alfa: f32| {
+                let mut c = neon(fase);
+                if self.negativo {
+                    c = Color::new(1.0, 0.1, 0.25, 1.0);
+                }
+                c.a = alfa * self.opacidad;
+                c
+            };
+
+            // Estela: siluetas en la grilla retro, cada una de un tono distinto.
+            for rastro in &self.rastro {
+                let edad = rastro.vida as f32 / Self::VIDA_ESTELA as f32;
+                let destino = posicion(rastro.rect.centro_x(), rastro.rect.abajo());
+                let destino = (destino / TAMANO_PIXEL).round() * TAMANO_PIXEL;
+                lienzo.draw(
+                    &silueta,
+                    parametros(destino, tinte(tiempo + edad * 0.6, 0.45 * edad)),
+                );
+            }
+
+            // Aura: dos anillos de copias desplazadas, el exterior más tenue.
+            let centro = posicion(self.rect.centro_x(), self.rect.abajo());
+            let pulso = 1.0 + 0.2 * (self.reloj_ms * 0.006).sin();
+            for (radio, alfa) in [(3.0_f32, 0.16_f32), (7.0, 0.06)] {
+                for i in 0..8 {
+                    let angulo = i as f32 * TAU / 8.0;
+                    let destino = centro + Vec2::new(angulo.cos(), angulo.sin()) * radio;
+                    lienzo.draw(&silueta, parametros(destino, tinte(tiempo, alfa * pulso)));
+                }
+            }
+            lienzo.set_blend_mode(mezcla_previa);
         }
+
         lienzo.draw(
             &cuerpo,
             DrawParam::new()
@@ -1730,9 +1799,10 @@ fn bloque(
     bloque_simple(malla, x, y, ancho, alto, color)
 }
 
-/// El polvo toma un poco del color del cuerpo para no desentonar.
-fn mezclar_polvo(polvo: Color, cuerpo: Color) -> Color {
-    crate::physics::mezclar(polvo, cuerpo, 0.25)
+/// Color de neón: recorre cian -> magenta -> violeta según `fase`.
+fn neon(fase: f32) -> Color {
+    let t = 0.5 + 0.5 * (fase * TAU).sin();
+    Color::new(t, 0.95 - 0.8 * t, 1.0, 1.0)
 }
 
 // ---------------------------------------------------------------------------
