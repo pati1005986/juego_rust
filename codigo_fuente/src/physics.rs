@@ -134,9 +134,6 @@ impl Rectangulo {
         t0 <= t1
     }
 
-    pub fn a_ggez(&self) -> graphics::Rect {
-        graphics::Rect::new(self.x as f32, self.y as f32, self.ancho as f32, self.alto as f32)
-    }
 }
 
 // ---------------------------------------------------------------------------

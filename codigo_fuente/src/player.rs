@@ -483,7 +483,7 @@ impl Jugador {
             self.agachado = false;
         }
         let objetivo_agachado = if self.agachado { 1.0 } else { 0.0 };
-        self.agachado_animacion = if objetivo_agachado == 0.0 { 0.0 } else { 1.0 };
+        self.agachado_animacion = interpolar(self.agachado_animacion, objetivo_agachado, 0.28);
 
         // --- Movimiento horizontal con inercia ---
         let dir_input: i32 = if entrada.derecha {
@@ -759,23 +759,14 @@ impl Jugador {
         } else {
             0.0
         };
-        self.balanceo = alinear_pixel(
-            if caminando {
-                let objetivo = (objetivo_balanceo / 4.0).round() * 4.0;
-                objetivo
-            } else {
-                0.0
-            },
-            0.0,
-        );
+        self.balanceo = interpolar(self.balanceo, objetivo_balanceo, 0.22);
         let objetivo_bob = if caminando {
             self.tiempo_animacion.sin().abs() * 3.0 * self.amplitud_paso * energia
         } else {
             0.0
         };
-        self.bob = ((objetivo_bob / 4.0).round() * 4.0).clamp(0.0, 4.0);
-        self.bob_cabeza =
-            ((self.bob_cabeza + (self.bob - self.bob_cabeza) * 0.5) / 4.0).round() * 4.0;
+        self.bob = interpolar(self.bob, objetivo_bob, 0.22);
+        self.bob_cabeza = interpolar(self.bob_cabeza, self.bob, 0.14);
 
         let objetivo_inclinacion = if en_dash {
             9.0 * self.dash_direccion as f32
@@ -791,9 +782,9 @@ impl Jugador {
         } else {
             0.0
         };
-        self.inclinacion = ((objetivo_inclinacion / 4.0).round() * 4.0).clamp(-8.0, 8.0);
+        self.inclinacion = interpolar(self.inclinacion, objetivo_inclinacion, 0.15);
         let objetivo_retraso = (-self.acel_x_suave * 3.0).clamp(-8.0, 8.0);
-        self.cabeza_retraso = ((objetivo_retraso / 4.0).round() * 4.0).clamp(-8.0, 8.0);
+        self.cabeza_retraso = interpolar(self.cabeza_retraso, objetivo_retraso, 0.2);
 
         if self.direccion != self.direccion_previa {
             self.direccion_previa = self.direccion;
@@ -873,7 +864,7 @@ impl Jugador {
         } else {
             1.0 + self.tiempo_idle.sin() * 0.015
         };
-        self.escala_y = (self.escala_y_objetivo / 0.05).round() * 0.05;
+        self.escala_y = interpolar(self.escala_y, self.escala_y_objetivo, 0.35);
 
         if !caminando && self.amplitud_paso < 0.03 {
             self.tiempo_animacion = 0.0;
@@ -1209,14 +1200,6 @@ impl Jugador {
     /// Rastro del dash y polvo: van en el lote de mallas del mundo.
     pub fn dibujar_efectos(&self, malla: &mut MeshBuilder, gris: f32) -> GameResult {
         let (base, oscuro, claro, _) = self.paleta(gris);
-        for rastro in &self.rastro {
-            let alfa = rastro.vida as f32 / Self::RASTRO_FRAMES as f32 * 0.35 * self.opacidad;
-            malla.rectangle(
-                DrawMode::fill(),
-                rastro.rect.a_ggez(),
-                con_alfa(claro, alfa),
-            )?;
-        }
         for p in &self.particulas {
             let factor = p.vida as f32 / Self::VIDA_PARTICULA as f32;
             let tam = (p.tam * factor).max(1.0);
@@ -1248,77 +1231,46 @@ impl Jugador {
         self.construir_cuerpo(&mut malla, gris)?;
         let cuerpo = Mesh::from_data(ctx, malla.build());
 
-        let escala_altura = self.rect.alto as f32 / self.altura_normal as f32;
-        let mut sy = escala_altura * self.escala_y;
-        let mut sx = (1.0 / self.escala_y.max(0.05)).clamp(0.85, 1.25);
+        // Igual que en Python: volumen constante y sin escalar otra vez al agacharse.
+        let sy = self.escala_y.clamp(0.08, 1.3);
+        let mut sx = (1.0 / sy.sqrt()).clamp(0.85, 1.25);
         if self.giro_frames > 0 {
-            sx = 0.72;
-        }
-        if self.dash_restante > 0 {
-            sx = 1.25;
-            sy = 0.85;
+            sx *= 1.0 - 0.28 * self.giro_frames as f32 / Self::FRAMES_GIRO as f32;
         }
         if self.muriendo {
             sx = 1.0;
         }
-        let direccion = self.direccion as f32;
-        let rotacion = self.inclinacion * 0.035 + self.angulo_giro.to_radians() * direccion;
-        let pie_y = self.rect.abajo() as f32;
-        let destino = Vec2::new(
-            ((self.rect.centro_x() as f32 + desplazamiento.x) / 4.0).round() * 4.0,
-            ((pie_y - Self::MEDIO_ALTO * sy + desplazamiento.y) / 4.0).round() * 4.0,
-        );
+        // La geometría ya tiene en cuenta la dirección: no se vuelve a espejar.
+        let rotacion = self.angulo_giro.to_radians() * self.direccion as f32;
+        let posicion = |centro_x: i32, pie_y: i32| {
+            Vec2::new(
+                centro_x as f32 + desplazamiento.x,
+                pie_y as f32 - Self::MEDIO_ALTO * sy + desplazamiento.y,
+            )
+        };
+        // Rastro del dash: copias del cuerpo que se desvanecen.
+        for rastro in &self.rastro {
+            let alfa = rastro.vida as f32 / Self::RASTRO_FRAMES as f32 * 0.47 * self.opacidad;
+            lienzo.draw(
+                &cuerpo,
+                DrawParam::new()
+                    .dest(posicion(rastro.rect.centro_x(), rastro.rect.abajo()))
+                    .rotation(rotacion)
+                    .scale(Vec2::new(sx, sy))
+                    .color(Color::new(1.0, 1.0, 1.0, alfa)),
+            );
+        }
         lienzo.draw(
             &cuerpo,
             DrawParam::new()
-                .dest(destino)
+                .dest(posicion(self.rect.centro_x(), self.rect.abajo()))
                 .rotation(rotacion)
-                .scale(Vec2::new(sx * direccion, sy))
+                .scale(Vec2::new(sx, sy))
                 .color(Color::new(1.0, 1.0, 1.0, self.opacidad)),
         );
         Ok(())
     }
 
-    /// Carrera eufórica mirando a la cámara, para cinemáticas. `pies` es el
-    /// punto de apoyo en pantalla y `escala` cuánto se agranda el personaje.
-    pub fn dibujar_cinematica(
-        &mut self,
-        ctx: &mut Context,
-        lienzo: &mut Canvas,
-        pies: Vec2,
-        escala: f32,
-        rotacion: f32,
-        tiempo: f32,
-        alfa: f32,
-    ) -> GameResult {
-        let fase = tiempo * 17.0;
-        self.fijar_euforico(true);
-        self.en_suelo = true;
-        self.direccion = 1;
-        self.reloj_ms = tiempo * 1000.0;
-        self.tiempo_animacion = fase;
-        self.amplitud_paso = 1.0;
-        self.balanceo = fase.sin() * 14.0;
-        self.bob = fase.sin().abs() * 5.0;
-        self.bob_cabeza = (fase - 0.7).sin().abs() * 7.0;
-        self.inclinacion = (tiempo * 9.0).sin() * 4.0;
-        self.cabeza_retraso = (tiempo * 13.0).sin() * 7.0;
-
-        let mut malla = MeshBuilder::new();
-        self.construir_cuerpo(&mut malla, 0.0)?;
-        let cuerpo = Mesh::from_data(ctx, malla.build());
-        // El origen de la malla es el centro del cuerpo: se gira sobre los pies.
-        let arriba = Vec2::new(rotacion.sin(), -rotacion.cos()) * Self::MEDIO_ALTO * escala;
-        lienzo.draw(
-            &cuerpo,
-            DrawParam::new()
-                .dest(pies + arriba)
-                .rotation(rotacion)
-                .scale(Vec2::splat(escala))
-                .color(Color::new(1.0, 1.0, 1.0, alfa)),
-        );
-        Ok(())
-    }
 
     fn construir_cuerpo(&self, malla: &mut MeshBuilder, gris: f32) -> GameResult {
         let (color, _, _, contorno) = self.paleta(gris);
@@ -1343,15 +1295,7 @@ impl Jugador {
         let alto_pierna = pixel_redondeado(24.0 + (12.0 - 24.0) * agachado);
         let base_y = Self::MEDIO_ALTO - bob;
         let fase_paso = self.tiempo_animacion.sin();
-        let paso: f32 = if !self.en_suelo || self.amplitud_paso < 0.05 {
-            0.0
-        } else if fase_paso > 0.35 {
-            1.0
-        } else if fase_paso < -0.35 {
-            -1.0
-        } else {
-            0.0
-        };
+        let paso: f32 = if !self.en_suelo { 0.0 } else { fase_paso };
         let mut elevar_izq = paso.max(0.0) * self.amplitud_paso * 8.0;
         let mut elevar_der = (-paso).max(0.0) * self.amplitud_paso * 8.0;
         let mut desfase_pierna = (balanceo as i32 / 2) as f32;
