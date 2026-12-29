@@ -298,6 +298,7 @@ pub fn cuadricula(valor: f32) -> f32 {
 /// Devuelve `(articulación, extremo)`. Si el objetivo queda fuera de alcance
 /// el extremo se queda en el máximo estirado. `sesgo` elige hacia qué lado
 /// se dobla la articulación (la rodilla hacia delante, el codo hacia fuera).
+#[allow(dead_code)]
 pub fn ik_dos_huesos(origen: Vec2, objetivo: Vec2, l1: f32, l2: f32, sesgo: Vec2) -> (Vec2, Vec2) {
     let delta = objetivo - origen;
     let distancia = delta.length().max(0.001);
@@ -365,6 +366,7 @@ impl<'a> Pincel<'a> {
     }
 
     /// Bloque con contorno de 2 px.
+    #[allow(dead_code)]
     pub fn bloque(&mut self, x: f32, y: f32, ancho: f32, alto: f32, color: Color, contorno: Color) -> GameResult {
         let r = self.caja(x, y, ancho, alto);
         let borde = graphics::Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0);
@@ -375,6 +377,7 @@ impl<'a> Pincel<'a> {
 
     /// Silueta de varias piezas con un único contorno (primero todos los
     /// contornos y luego todos los rellenos).
+    #[allow(dead_code)]
     pub fn figura(&mut self, piezas: &[(f32, f32, f32, f32)], x: f32, y: f32, color: Color, contorno: Color) -> GameResult {
         for &(px, py, pw, ph) in piezas {
             let r = self.caja(x + px, y + py, pw, ph);
@@ -389,6 +392,7 @@ impl<'a> Pincel<'a> {
 
     /// Tramado en damero de celdas de 4 px: pinta solo la mitad de las
     /// celdas (la transición clásica entre dos tonos del pixel-art).
+    #[allow(dead_code)]
     pub fn tramado(&mut self, x: f32, y: f32, ancho: f32, alto: f32, color: Color, fase: i32) -> GameResult {
         let columnas = (ancho / PIXEL).round() as i32;
         let filas = (alto / PIXEL).round() as i32;
@@ -405,6 +409,7 @@ impl<'a> Pincel<'a> {
     /// Extremidad o cinta: sella bloques de `grosor` a lo largo de una
     /// poligonal. Todos los contornos primero y los rellenos después;
     /// `color` recibe el índice del tramo.
+    #[allow(dead_code)]
     pub fn miembro(&mut self, puntos: &[Vec2], grosor: f32, color: &dyn Fn(usize) -> Color, contorno: Color) -> GameResult {
         let mut cajas: Vec<(graphics::Rect, usize)> = Vec::with_capacity(24);
         for (tramo, par) in puntos.windows(2).enumerate() {
