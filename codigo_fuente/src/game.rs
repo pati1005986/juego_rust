@@ -1288,23 +1288,18 @@ impl Juego {
         )
     }
 
-    fn dibujar_escena(
+    fn dibujar_fondo_pixel(
         &self,
         ctx: &mut Context,
         lienzo: &mut Canvas,
-        plataformas: &[Plataforma],
-        entidades: &[Entidad],
-        jugador: &Jugador,
-        hue_fondo: f32,
-        nivel_visual: u32,
         tiempo: f32,
+        hue: f32,
+        gris: f32,
+        nivel: u32,
         desplazamiento: Vec2,
-        desplazamiento_jugador: Vec2,
-        dibujar_jugador: bool,
     ) -> GameResult {
-        let gris = saturacion_nivel(nivel_visual);
         let mut fondo = MeshBuilder::new();
-        self.dibujar_fondo(&mut fondo, tiempo, hue_fondo, gris, nivel_visual)?;
+        self.dibujar_fondo(&mut fondo, tiempo, hue, gris, nivel)?;
         let mut fondo_pixel = Canvas::from_image(
             ctx,
             self.imagen_fondo_pixel.clone(),
@@ -1330,6 +1325,33 @@ impl Juego {
             DrawParam::new().dest(Vec2::ZERO).scale(Vec2::splat(2.0)),
         );
         lienzo.set_default_sampler();
+        Ok(())
+    }
+
+    fn dibujar_escena(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        plataformas: &[Plataforma],
+        entidades: &[Entidad],
+        jugador: &Jugador,
+        hue_fondo: f32,
+        nivel_visual: u32,
+        tiempo: f32,
+        desplazamiento: Vec2,
+        desplazamiento_jugador: Vec2,
+        dibujar_jugador: bool,
+    ) -> GameResult {
+        let gris = saturacion_nivel(nivel_visual);
+        self.dibujar_fondo_pixel(
+            ctx,
+            lienzo,
+            tiempo,
+            hue_fondo,
+            gris,
+            nivel_visual,
+            desplazamiento,
+        )?;
 
         let mut mundo = MeshBuilder::new();
         for plataforma in plataformas {
@@ -1940,41 +1962,16 @@ impl Juego {
         lienzo: &mut Canvas,
         interfaz: &mut Canvas,
     ) -> GameResult {
-        let imagen = if self.progreso.juego_completado {
-            self.recursos
-                .fondo_menu_victoria
-                .as_ref()
-                .or(self.recursos.fondo_menu.as_ref())
-        } else {
-            self.recursos.fondo_menu.as_ref()
-        };
-        match imagen {
-            Some(animacion) => {
-                let imagen = animacion.fotograma(self.reloj_ms);
-                // Escala "cover": llena la pantalla conservando la proporción.
-                let (w, h) = (imagen.width() as f32, imagen.height() as f32);
-                let escala = (ANCHO as f32 / w).max(ALTO as f32 / h);
-                let destino = Vec2::new(
-                    (ANCHO as f32 - w * escala) / 2.0,
-                    (ALTO as f32 - h * escala) / 2.0,
-                );
-                lienzo.draw(
-                    imagen,
-                    DrawParam::new().dest(destino).scale(Vec2::splat(escala)),
-                );
-            }
-            None => {
-                let mut fondo = MeshBuilder::new();
-                self.dibujar_fondo(
-                    &mut fondo,
-                    (self.reloj_ms / 1000.0) as f32,
-                    self.hue_fondo,
-                    0.0,
-                    self.nivel_estetico(),
-                )?;
-                lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
-            }
-        }
+        self.dibujar_fondo_pixel(
+            ctx,
+            lienzo,
+            (self.reloj_ms / 1000.0) as f32,
+            self.hue_fondo,
+            0.0,
+            self.nivel_estetico(),
+            Vec2::ZERO,
+        )?;
+        self.dibujar_flashback_menu(lienzo)?;
         self.velo(ctx, lienzo, 0.65)?;
 
         let tiempo = (self.reloj_ms / 1000.0) as f32;
@@ -2030,6 +2027,46 @@ impl Juego {
             20.0,
             556.0,
             Color::new(1.0, 1.0, 1.0, 0.9),
+        );
+        Ok(())
+    }
+
+    fn dibujar_flashback_menu(&self, lienzo: &mut Canvas) -> GameResult {
+        const DURACION_FLASHBACK_MS: f64 = 3_500.0;
+        const CICLO_FLASHBACK_MS: f64 = 15_500.0;
+        const FUNDIDO_MS: f64 = 350.0;
+
+        let ciclo = self.reloj_ms.rem_euclid(CICLO_FLASHBACK_MS);
+        if ciclo >= DURACION_FLASHBACK_MS {
+            return Ok(());
+        }
+        let animacion = if self.progreso.juego_completado {
+            self.recursos
+                .fondo_menu_victoria
+                .as_ref()
+                .or(self.recursos.fondo_menu.as_ref())
+        } else {
+            self.recursos.fondo_menu.as_ref()
+        };
+        let Some(animacion) = animacion else {
+            return Ok(());
+        };
+        let imagen = animacion.fotograma(self.reloj_ms);
+        let entrada = (ciclo / FUNDIDO_MS).clamp(0.0, 1.0) as f32;
+        let salida = ((DURACION_FLASHBACK_MS - ciclo) / FUNDIDO_MS).clamp(0.0, 1.0) as f32;
+        let alfa = entrada.min(salida) * 0.82;
+        let (w, h) = (imagen.width() as f32, imagen.height() as f32);
+        let escala = (ANCHO as f32 / w).max(ALTO as f32 / h);
+        let destino = Vec2::new(
+            (ANCHO as f32 - w * escala) / 2.0,
+            (ALTO as f32 - h * escala) / 2.0,
+        );
+        lienzo.draw(
+            imagen,
+            DrawParam::new()
+                .dest(destino)
+                .scale(Vec2::splat(escala))
+                .color(Color::new(1.0, 1.0, 1.0, alfa)),
         );
         Ok(())
     }
