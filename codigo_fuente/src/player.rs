@@ -160,12 +160,12 @@ pub struct Jugador {
     giro_frames: i32,
     escala_y: f32,
     escala_y_objetivo: f32,
+    vel_escala: f32,
     aterrizaje_ms: Option<f32>,
     despegue_ms: Option<f32>,
     compresion_aterrizaje: f32,
     contador_particulas_caida: i32,
     contador_derrape: i32,
-    ultimo_paso_ms: f32,
     parpadeando: bool,
     proximo_parpadeo_ms: f32,
     fin_parpadeo_ms: f32,
@@ -298,12 +298,12 @@ impl Jugador {
             giro_frames: 0,
             escala_y: 1.0,
             escala_y_objetivo: 1.0,
+            vel_escala: 0.0,
             aterrizaje_ms: None,
             despegue_ms: None,
             compresion_aterrizaje: 0.76,
             contador_particulas_caida: 0,
             contador_derrape: 0,
-            ultimo_paso_ms: 0.0,
             parpadeando: false,
             proximo_parpadeo_ms: rng.gen_range(1200.0..3000.0),
             fin_parpadeo_ms: 0.0,
@@ -510,13 +510,14 @@ impl Jugador {
             self.vel_x = self.dash_direccion as f32 * Self::DASH_VELOCIDAD * factor_dash;
             self.vel_y = 0.0;
             self.dash_restante -= 1;
-            if self.euforico && self.rastro.len() < 12 {
+            if self.rastro.len() < 12 {
                 self.rastro.push(Rastro {
                     rect: self.rect,
                     vida: Self::RASTRO_FRAMES,
                 });
             }
             if self.dash_restante == 0 {
+                self.vel_escala = 0.08; // rebote al frenar
                 // Sale del dash conservando algo de impulso.
                 let factor_velocidad = if self.potenciador_infinito {
                     Self::FACTOR_VELOCIDAD_POTENCIADA
@@ -747,6 +748,7 @@ impl Jugador {
         let caminando = self.vel_x.abs() > 0.4 && self.en_suelo;
         let intensidad = (self.vel_x.abs() / self.velocidad.max(0.01)).min(1.0);
         let energia = self.energia();
+        let fase_previa = self.tiempo_animacion;
         if caminando {
             self.tiempo_animacion += 0.20 * intensidad.max(0.6) * energia;
         }
@@ -764,7 +766,7 @@ impl Jugador {
         };
         self.balanceo = interpolar(self.balanceo, objetivo_balanceo, 0.22);
         let objetivo_bob = if caminando {
-            self.tiempo_animacion.sin().abs() * 3.0 * self.amplitud_paso * energia
+            self.tiempo_animacion.sin().abs() * 4.5 * self.amplitud_paso * energia
         } else {
             0.0
         };
@@ -838,7 +840,9 @@ impl Jugador {
         }
 
         // Squash & stretch según despegue/aterrizaje.
-        self.escala_y_objetivo = if let Some(inicio) = self.aterrizaje_ms {
+        self.escala_y_objetivo = if en_dash {
+            0.76 // aplastado y alargado mientras dura el impulso
+        } else if let Some(inicio) = self.aterrizaje_ms {
             let transcurrido = ahora - inicio;
             if transcurrido < 80.0 {
                 self.compresion_aterrizaje
@@ -852,10 +856,8 @@ impl Jugador {
             }
         } else if let (Some(inicio), false) = (self.despegue_ms, self.en_suelo) {
             let transcurrido = ahora - inicio;
-            if transcurrido < 65.0 {
-                0.82
-            } else if transcurrido < 155.0 {
-                1.12
+            if transcurrido < 110.0 {
+                1.14
             } else {
                 self.despegue_ms = None;
                 self.estiramiento_aire()
@@ -867,20 +869,21 @@ impl Jugador {
         } else {
             1.0 + self.tiempo_idle.sin() * 0.015
         };
-        self.escala_y = interpolar(self.escala_y, self.escala_y_objetivo, 0.35);
+        // Resorte amortiguado: se pasa un poco del objetivo y rebota.
+        self.vel_escala = (self.vel_escala + (self.escala_y_objetivo - self.escala_y) * 0.35) * 0.6;
+        self.escala_y += self.vel_escala;
 
         if !caminando && self.amplitud_paso < 0.03 {
             self.tiempo_animacion = 0.0;
         }
 
-        // Pasos (más frecuentes cuanto más rápido) y derrape.
-        let intervalo_paso = 260.0 / intensidad.max(0.6) / energia;
-        if caminando && ahora - self.ultimo_paso_ms > intervalo_paso {
+        // Pasos (cuando el pie toca el suelo) y derrape.
+        let pisada = (fase_previa / PI).floor() != (self.tiempo_animacion / PI).floor();
+        if caminando && pisada {
             self.sonar(Sonido::Paso);
             let x = (self.rect.centro_x() - self.direccion * 10) as f32;
             let y = self.rect.abajo() as f32;
             self.emitir_particulas(rng, 3, x, y, 6.0, 0.0);
-            self.ultimo_paso_ms = ahora;
         }
         let derrapando = self.en_suelo
             && ((dir_input != 0 && self.vel_x * (dir_input as f32) < -2.5)
@@ -1061,6 +1064,7 @@ impl Jugador {
         );
         if self.en_suelo || self.coyote_restante > 0 {
             self.escala_y = 0.82;
+            self.vel_escala = 0.0;
             self.vel_y = fuerza_salto;
             self.saltos_restantes = self.saltos_maximos - 1;
             self.coyote_restante = 0;
@@ -1070,6 +1074,7 @@ impl Jugador {
             self.saltos_restantes -= 1;
             self.vel_y = fuerza_salto * Self::FACTOR_DOBLE_SALTO;
             self.escala_y = 1.15;
+            self.vel_escala = 0.0;
             self.girando = true;
             self.doble_salto_activo = true;
             self.doble_salto_ejecutado = true;
@@ -1276,7 +1281,8 @@ impl Jugador {
             sx = 1.0;
         }
         // La geometría ya tiene en cuenta la dirección: no se vuelve a espejar.
-        let rotacion = self.angulo_giro.to_radians() * self.direccion as f32;
+        let t = self.angulo_giro / 360.0;
+        let rotacion = TAU * t * t * (3.0 - 2.0 * t) * self.direccion as f32;
         let posicion = |centro_x: i32, pie_y: i32| {
             Vec2::new(
                 centro_x as f32 + desplazamiento.x,
@@ -1327,6 +1333,16 @@ impl Jugador {
                 }
             }
             lienzo.set_blend_mode(mezcla_previa);
+        }
+
+        // Estela suave del dash fuera del modo eufórico.
+        if !self.euforico {
+            for rastro in &self.rastro {
+                let edad = rastro.vida as f32 / Self::RASTRO_FRAMES as f32;
+                let destino = posicion(rastro.rect.centro_x(), rastro.rect.abajo());
+                let color = con_alfa(self.paleta(gris).0, 0.3 * edad * self.opacidad);
+                lienzo.draw(&silueta, parametros(destino, color));
+            }
         }
 
         lienzo.draw(

@@ -32,6 +32,10 @@ use rand::{Rng, SeedableRng};
 /// Resolución lógica: se escala a la ventana real al presentar.
 pub const ANCHO: i32 = 800;
 pub const ALTO: i32 = 600;
+const ANCHO_FONDO_PIXEL: u32 = 400;
+const ALTO_FONDO_PIXEL: u32 = 300;
+const ANCHO_TRANSICION_PIXEL: u32 = 400;
+const ALTO_TRANSICION_PIXEL: u32 = 300;
 /// Ritmo de la física (paso fijo).
 pub const FPS: u32 = 60;
 const DT: f32 = 1.0 / FPS as f32;
@@ -466,11 +470,11 @@ struct EscenaAnterior {
     nivel_visual: u32,
 }
 
-#[derive(Debug, Clone)]
 struct TransicionNivel {
     tiempo: f32,
     duracion: f32,
     escena_anterior: EscenaAnterior,
+    transicion: Option<crate::transicion::Transicion>,
 }
 
 pub struct Juego {
@@ -519,6 +523,8 @@ pub struct Juego {
 
     // --- Presentación CRT ---
     imagen_escena: graphics::Image,
+    imagen_fondo_pixel: graphics::Image,
+    imagen_transicion_pixel: graphics::Image,
     shader_crt: graphics::Shader,
 }
 
@@ -535,6 +541,20 @@ impl Juego {
             graphics::ImageFormat::Rgba8UnormSrgb,
             ANCHO as u32,
             ALTO as u32,
+            1,
+        );
+        let imagen_fondo_pixel = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO_FONDO_PIXEL,
+            ALTO_FONDO_PIXEL,
+            1,
+        );
+        let imagen_transicion_pixel = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO_TRANSICION_PIXEL,
+            ALTO_TRANSICION_PIXEL,
             1,
         );
         let shader_crt = graphics::ShaderBuilder::new()
@@ -603,6 +623,8 @@ impl Juego {
             seleccion_pausa: 0,
             pantalla_completa: false,
             imagen_escena,
+            imagen_fondo_pixel,
+            imagen_transicion_pixel,
             shader_crt,
         })
     }
@@ -761,8 +783,19 @@ impl Juego {
             }
             EstadoJuego::Transicion => {
                 let finalizada = if let Some(transicion) = &mut self.transicion_nivel {
+                    let salida = transicion
+                        .transicion
+                        .as_mut()
+                        .map(|t| t.actualizar(DT, self.jugador.rect.alto as f32))
+                        .map(|s| s.finalizada)
+                        .unwrap_or(true);
                     transicion.tiempo += DT;
-                    transicion.tiempo >= transicion.duracion
+                    if let Some(t) = &mut transicion.transicion {
+                        for fuerza in t.recoger_impactos() {
+                            self.intensidad_shake = self.intensidad_shake.max(fuerza);
+                        }
+                    }
+                    salida
                 } else {
                     true
                 };
@@ -1048,10 +1081,29 @@ impl Juego {
             self.estado = EstadoJuego::Cansancio;
         } else {
             self.animacion_cansancio = None;
+            let destino = Vec2::new(
+                self.jugador.rect.centro_x() as f32,
+                self.jugador.rect.centro_y() as f32,
+            );
+            let semilla = self.nivel.wrapping_mul(0x9E37_79B9)
+                ^ (if self.modo_infinito { 0xA511_E9B3 } else { 0 });
+            let transicion = crate::transicion::Transicion::new(
+                crate::transicion::ParamsTransicion {
+                    color_origen: escena_anterior.color_jugador,
+                    color_destino: self.jugador.color,
+                    posicion_origen: escena_anterior.posicion_jugador,
+                    posicion_spawn: destino,
+                    nivel: self.nivel,
+                    suelo_spawn: Some(suelo.arriba() as f32),
+                    modo_infinito: self.modo_infinito,
+                    semilla,
+                },
+            );
             self.transicion_nivel = Some(TransicionNivel {
                 tiempo: 0.0,
                 duracion: crate::transicion::duracion(self.modo_infinito),
                 escena_anterior,
+                transicion: Some(transicion),
             });
             self.estado = EstadoJuego::Transicion;
         }
@@ -1253,10 +1305,31 @@ impl Juego {
         let gris = saturacion_nivel(nivel_visual);
         let mut fondo = MeshBuilder::new();
         self.dibujar_fondo(&mut fondo, tiempo, hue_fondo, gris, nivel_visual)?;
-        lienzo.draw(
-            &Mesh::from_data(ctx, fondo.build()),
-            DrawParam::new().dest(desplazamiento * 0.4),
+        let mut fondo_pixel = Canvas::from_image(
+            ctx,
+            self.imagen_fondo_pixel.clone(),
+            Color::BLACK,
         );
+        fondo_pixel.set_screen_coordinates(graphics::Rect::new(
+            0.0,
+            0.0,
+            ANCHO_FONDO_PIXEL as f32,
+            ALTO_FONDO_PIXEL as f32,
+        ));
+        fondo_pixel.set_sampler(graphics::Sampler::nearest_clamp());
+        fondo_pixel.draw(
+            &Mesh::from_data(ctx, fondo.build()),
+            DrawParam::new()
+                .dest(desplazamiento * 0.2)
+                .scale(Vec2::splat(0.5)),
+        );
+        fondo_pixel.finish(ctx)?;
+        lienzo.set_sampler(graphics::Sampler::nearest_clamp());
+        lienzo.draw(
+            &self.imagen_fondo_pixel,
+            DrawParam::new().dest(Vec2::ZERO).scale(Vec2::splat(2.0)),
+        );
+        lienzo.set_default_sampler();
 
         let mut mundo = MeshBuilder::new();
         for plataforma in plataformas {
@@ -1283,7 +1356,7 @@ impl Juego {
         Ok(())
     }
 
-    fn dibujar_partida(&self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
+    fn dibujar_partida(&mut self, ctx: &mut Context, lienzo: &mut Canvas) -> GameResult {
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let nivel_visual = self.nivel_estetico();
         let mut rng_shake = StdRng::seed_from_u64(self.reloj_ms as u64);
@@ -1297,12 +1370,34 @@ impl Juego {
             Vec2::ZERO
         };
 
-        if let Some(transicion) = &self.transicion_nivel {
-            let avance = crate::transicion::progreso(transicion.tiempo, transicion.duracion);
-            let escena = &transicion.escena_anterior;
+        let estado_transicion = self.transicion_nivel.as_ref().map(|t| {
+            (
+                t.tiempo,
+                t.duracion,
+                t.escena_anterior.clone(),
+            )
+        });
+        let mut transicion_completa = self
+            .transicion_nivel
+            .as_mut()
+            .and_then(|t| t.transicion.take());
+        if let Some((tiempo_transicion, duracion_transicion, escena)) = estado_transicion {
+            let avance = crate::transicion::progreso(tiempo_transicion, duracion_transicion);
+            let mut transicion_pixel = Canvas::from_image(
+                ctx,
+                self.imagen_transicion_pixel.clone(),
+                Color::BLACK,
+            );
+            transicion_pixel.set_screen_coordinates(graphics::Rect::new(
+                0.0,
+                0.0,
+                ANCHO as f32,
+                ALTO as f32,
+            ));
+            transicion_pixel.set_sampler(graphics::Sampler::nearest_clamp());
             self.dibujar_escena(
                 ctx,
-                lienzo,
+                &mut transicion_pixel,
                 &escena.plataformas,
                 &escena.entidades,
                 &self.jugador,
@@ -1315,7 +1410,7 @@ impl Juego {
             )?;
             self.dibujar_escena(
                 ctx,
-                lienzo,
+                &mut transicion_pixel,
                 &self.plataformas,
                 &self.entidades,
                 &self.jugador,
@@ -1331,28 +1426,55 @@ impl Juego {
                 self.jugador.rect.centro_y() as f32,
             );
             let posicion = crate::transicion::posicion_jugador(
-                transicion.tiempo,
-                transicion.duracion,
+                tiempo_transicion,
+                duracion_transicion,
                 escena.posicion_jugador,
                 destino,
             ) + sacudida;
-            crate::transicion::dibujar_cara(
-                ctx,
-                lienzo,
-                transicion.tiempo,
-                transicion.duracion,
-                crate::physics::mezclar(escena.color_jugador, self.jugador.color, avance),
-                posicion,
-                self.nivel,
-                self.modo_infinito,
-            )?;
+            let mut dither = MeshBuilder::new();
+            const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+            let inicio_nuevo = ANCHO as f32 * (1.0 - avance);
+            for y in (0..ALTO).step_by(4) {
+                for x in (0..ANCHO).step_by(4) {
+                    let umbral = (BAYER[((y / 4 & 3) * 4 + (x / 4 & 3)) as usize] as f32 + 0.5) / 16.0;
+                    if x as f32 >= inicio_nuevo && umbral > avance {
+                        dither.rectangle(
+                            DrawMode::fill(),
+                            graphics::Rect::new(x as f32, y as f32, 4.0, 4.0),
+                            Color::new(0.0, 0.0, 0.0, 0.72),
+                        )?;
+                    }
+                }
+            }
+            transicion_pixel.draw(
+                &Mesh::from_data(ctx, dither.build()),
+                DrawParam::default(),
+            );
+            if let Some(transicion) = &mut transicion_completa {
+                transicion.dibujar(ctx, &mut transicion_pixel)?;
+            }
             let mut jugador_transicion = self.jugador.clone();
             jugador_transicion
                 .rect
                 .fijar_centro(posicion.x.round() as i32, posicion.y.round() as i32);
             jugador_transicion.color =
                 crate::physics::mezclar(escena.color_jugador, self.jugador.color, avance);
-            jugador_transicion.dibujar(ctx, lienzo, Vec2::ZERO, saturacion_nivel(nivel_visual))?;
+            jugador_transicion.dibujar(
+                ctx,
+                &mut transicion_pixel,
+                Vec2::ZERO,
+                saturacion_nivel(nivel_visual),
+            )?;
+            transicion_pixel.finish(ctx)?;
+            lienzo.set_sampler(graphics::Sampler::nearest_clamp());
+            lienzo.draw(
+                &self.imagen_transicion_pixel,
+                DrawParam::new().dest(Vec2::ZERO).scale(Vec2::splat(2.0)),
+            );
+            lienzo.set_default_sampler();
+            if let Some(t) = self.transicion_nivel.as_mut() {
+                t.transicion = transicion_completa;
+            }
         } else {
             self.dibujar_escena(
                 ctx,

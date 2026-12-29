@@ -16,6 +16,14 @@ use std::f32::consts::{PI, TAU};
 // ---------------------------------------------------------------------------
 
 const TOL: f32 = 0.5;
+const FPS_PIXEL: f32 = 12.0;
+const CUADRICULA_PIXEL: f32 = 4.0;
+const PALETA_PIXEL: [[u8; 3]; 16] = [
+    [8, 5, 18], [18, 11, 36], [42, 20, 67], [72, 26, 92],
+    [112, 31, 126], [164, 43, 146], [216, 65, 161], [248, 132, 183],
+    [31, 48, 104], [38, 91, 154], [47, 145, 190], [78, 205, 204],
+    [246, 184, 87], [255, 221, 145], [238, 230, 210], [255, 250, 232],
+];
 
 const NIVEL_AZUL: u32 = 30;
 const NIVELES_TENSION_AZUL: f32 = 20.0;
@@ -82,6 +90,7 @@ pub fn dibujar(
     cantidad_particulas: usize,
     particulas: &[ParticulaAbstracta],
 ) -> GameResult {
+    let tiempo = (tiempo * FPS_PIXEL).floor() / FPS_PIXEL;
     if infinito {
         dibujar_psicodelico(
             malla,
@@ -177,20 +186,42 @@ fn a255(valor: f32) -> f32 {
 }
 
 fn hsv(h: f32, s: f32, v: f32, gris: f32) -> Color {
-    desaturar(color_hsv(h.rem_euclid(1.0), s, v), gris)
+    cuantizar_pixel(desaturar(color_hsv(h.rem_euclid(1.0), s, v), gris))
 }
 
 /// Tinta de cómic (18, 14, 28), el color de los contornos oscuros.
 fn tinta(gris: f32) -> Color {
-    desaturar(Color::from_rgb(18, 14, 28), gris)
+    cuantizar_pixel(desaturar(Color::from_rgb(18, 14, 28), gris))
 }
 
 fn mezclar(a: Color, b: Color, t: f32) -> Color {
-    Color::new(
+    cuantizar_pixel(Color::new(
         a.r + (b.r - a.r) * t,
         a.g + (b.g - a.g) * t,
         a.b + (b.b - a.b) * t,
         1.0,
+    ))
+}
+
+fn cuantizar_pixel(color: Color) -> Color {
+    let mut mejor = 0;
+    let mut distancia_mejor = f32::MAX;
+    for (i, rgb) in PALETA_PIXEL.iter().enumerate() {
+        let dr = color.r * 255.0 - rgb[0] as f32;
+        let dg = color.g * 255.0 - rgb[1] as f32;
+        let db = color.b * 255.0 - rgb[2] as f32;
+        let distancia = dr * dr + dg * dg + db * db;
+        if distancia < distancia_mejor {
+            distancia_mejor = distancia;
+            mejor = i;
+        }
+    }
+    let rgb = PALETA_PIXEL[mejor];
+    Color::new(
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+        color.a,
     )
 }
 
@@ -267,7 +298,11 @@ fn punto_organico(
         + (angulo * 1.5 + tiempo * 0.6 + fase).sin() * amplitud * 0.55
         + (angulo * 2.0 + fase * 0.6).sin() * asimetria;
     let r = radio * (1.0 + ondulacion).max(0.22);
-    centro + Vec2::new(angulo.cos(), angulo.sin()) * r
+    let punto = centro + Vec2::new(angulo.cos(), angulo.sin()) * r;
+    Vec2::new(
+        (punto.x / CUADRICULA_PIXEL).round() * CUADRICULA_PIXEL,
+        (punto.y / CUADRICULA_PIXEL).round() * CUADRICULA_PIXEL,
+    )
 }
 
 fn contorno_organico(
