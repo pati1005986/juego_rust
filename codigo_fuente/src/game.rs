@@ -45,7 +45,7 @@ const MARGEN_SALTO_SEGURO: i32 = 20;
 pub const NIVEL_TRAMPAS: u32 = 10;
 pub const NIVEL_SALTOS_LARGOS: u32 = 17;
 pub const NIVEL_DESPERTAR: u32 = 31;
-pub const NIVEL_FINAL: u32 = 30;
+pub const NIVEL_FINAL: u32 = 40;
 
 fn debe_mostrar_victoria(nivel_completado: u32, modo_infinito: bool) -> bool {
     !modo_infinito && nivel_completado == NIVEL_FINAL
@@ -2071,13 +2071,12 @@ impl EventHandler<GameError> for Juego {
                     .eventos
                     .tiempo_final_juego(self.reloj_ms)
                     .unwrap_or(0.0);
-                crate::final_juego::dibujar(
+                crate::final_juego::dibujar_en_tiempo(
                     ctx,
                     &mut escena,
                     &mut interfaz,
                     &self.recursos,
                     tiempo,
-                    self.jugador.color,
                 )?;
             }
         }
@@ -2149,7 +2148,7 @@ impl EventHandler<GameError> for Juego {
                 let creditos_listos = self
                     .eventos
                     .tiempo_final_juego(self.reloj_ms)
-                    .is_some_and(|tiempo| tiempo >= crate::final_juego::DURACION_ANIMACION_S);
+                    .is_some_and(|tiempo| tiempo >= crate::final_juego::DURACION_S);
                 if creditos_listos
                     && matches!(
                         tecla,
