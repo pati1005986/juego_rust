@@ -87,7 +87,12 @@ fn main() -> GameResult {
     }
 
     let mut constructor = ContextBuilder::new("mr_pati", "mr_pati")
-        .window_setup(WindowSetup::default().title("Mr. Pati").vsync(true))
+        .window_setup(
+            WindowSetup::default()
+                .title("BAZIO")
+                .icon("/sprites/icon.jpg")
+                .vsync(true),
+        )
         .window_mode(
             WindowMode::default()
                 .dimensions(game::ANCHO as f32, game::ALTO as f32)
