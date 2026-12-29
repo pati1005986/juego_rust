@@ -25,7 +25,8 @@ mod player;
 mod transicion;
 
 use ggez::conf::{WindowMode, WindowSetup};
-use ggez::{event, ContextBuilder, GameResult};
+use ggez::winit::window::Icon;
+use ggez::{event, ContextBuilder, GameError, GameResult};
 use std::env;
 use std::path::PathBuf;
 
@@ -78,6 +79,14 @@ fn directorios_recursos() -> Vec<PathBuf> {
     rutas
 }
 
+fn icono_integrado() -> GameResult<Icon> {
+    let imagen = image::load_from_memory(include_bytes!("../assets/sprites/icon.ico"))?;
+    let rgba = imagen.to_rgba8();
+    let (ancho, alto) = rgba.dimensions();
+    Icon::from_rgba(rgba.to_vec(), ancho, alto)
+        .map_err(|error| GameError::ResourceLoadError(format!("no se pudo crear el icono: {error:?}")))
+}
+
 fn main() -> GameResult {
     let argumentos = leer_argumentos();
 
@@ -86,11 +95,10 @@ fn main() -> GameResult {
         eprintln!("[inicio] no se encontró la carpeta assets junto al ejecutable");
     }
 
-    let mut constructor = ContextBuilder::new("mr_pati", "mr_pati")
+    let mut constructor = ContextBuilder::new("Bazio", "Bazio")
         .window_setup(
             WindowSetup::default()
                 .title("BAZIO")
-                .icon("/sprites/icon.jpg")
                 .vsync(true),
         )
         .window_mode(
@@ -102,6 +110,9 @@ fn main() -> GameResult {
         constructor = constructor.add_resource_path(ruta);
     }
     let (mut ctx, bucle_eventos) = constructor.build()?;
+    ctx.gfx
+        .window()
+        .set_window_icon(Some(icono_integrado()?));
 
     let juego = game::Juego::nuevo(&mut ctx, argumentos.nivel, argumentos.semilla)?;
     event::run(ctx, bucle_eventos, juego)
