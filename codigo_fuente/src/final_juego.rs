@@ -12,6 +12,7 @@ use ggez::{Context, GameResult};
 
 /// Se calcula según la longitud del texto (alrededor de un minuto).
 pub const DURACION_S: f32 = dibujo::TOTAL_MS as f32 / 1000.0;
+pub const FINAL_S: f32 = dibujo::FINAL_S;
 
 /// Tamaño de cada píxel gordo, en píxeles de pantalla.
 const PIXEL: f32 = 3.0;

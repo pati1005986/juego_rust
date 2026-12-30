@@ -127,12 +127,23 @@ impl EventosVisuales {
         Some(((ahora_ms - inicio).max(0.0) / 1000.0) as f32)
     }
 
+    pub fn saltar_final_juego(&mut self, ahora_ms: f64) {
+        let inicio_embestida =
+            crate::final_juego::DURACION_S - crate::final_juego::FINAL_S;
+        self.inicio_final_juego_ms =
+            Some(ahora_ms - inicio_embestida as f64 * 1000.0);
+    }
+
     pub fn imagen_game_over(&self, ahora_ms: f64) -> Option<u32> {
         let transcurrido = (ahora_ms - self.inicio_game_over_ms?).max(0.0);
         if self.modo_infinito_game_over {
             return None;
         }
-        if self.nivel_game_over >= 20 && self.nivel_game_over <= 30 {
+        if self.nivel_game_over >= 30 && self.nivel_game_over <= 40 {
+            let secuencia = [20, 21, 22];
+            let indice = ((transcurrido / 3000.0) as usize).min(secuencia.len() - 1);
+            Some(secuencia[indice])
+        } else if self.nivel_game_over >= 20 {
             let secuencia = [24, 25, 26];
             let indice = ((transcurrido / 3000.0) as usize).min(secuencia.len() - 1);
             Some(secuencia[indice])
@@ -214,9 +225,14 @@ mod tests {
         let mut eventos = EventosVisuales::default();
         eventos.iniciar_game_over(30, 500.0, false);
 
-        assert_eq!(eventos.imagen_game_over(500.0), Some(24));
-        assert_eq!(eventos.imagen_game_over(3500.0), Some(25));
-        assert_eq!(eventos.imagen_game_over(6500.0), Some(26));
+        assert_eq!(eventos.imagen_game_over(500.0), Some(20));
+        assert_eq!(eventos.imagen_game_over(3500.0), Some(21));
+        assert_eq!(eventos.imagen_game_over(6500.0), Some(22));
+
+        eventos.iniciar_game_over(40, 500.0, false);
+        assert_eq!(eventos.imagen_game_over(500.0), Some(20));
+        assert_eq!(eventos.imagen_game_over(3500.0), Some(21));
+        assert_eq!(eventos.imagen_game_over(6500.0), Some(22));
     }
 
     #[test]
@@ -224,7 +240,7 @@ mod tests {
         let mut eventos = EventosVisuales::default();
         eventos.iniciar_game_over(10, 0.0, false);
 
-        assert_eq!(eventos.imagen_game_over(0.0), Some(7));
+        assert_eq!(eventos.imagen_game_over(0.0), Some(20));
         assert_eq!(eventos.imagen_game_over(3000.0), Some(8));
         assert_eq!(eventos.imagen_game_over(6000.0), Some(9));
         assert_eq!(eventos.imagen_game_over(9000.0), Some(9));
@@ -252,15 +268,17 @@ mod tests {
     }
 
     #[test]
-    fn story_game_over_uses_the_three_new_images_from_level_twenty_to_thirty() {
+    fn story_game_over_uses_the_three_new_images_from_level_twenty_to_twenty_nine() {
         let mut eventos = EventosVisuales::default();
         eventos.iniciar_game_over(20, 0.0, false);
         assert_eq!(eventos.imagen_game_over(0.0), Some(24));
         assert_eq!(eventos.imagen_game_over(3000.0), Some(25));
         assert_eq!(eventos.imagen_game_over(6000.0), Some(26));
 
-        eventos.iniciar_game_over(30, 0.0, false);
+        eventos.iniciar_game_over(29, 0.0, false);
         assert_eq!(eventos.imagen_game_over(0.0), Some(24));
+        eventos.iniciar_game_over(30, 0.0, false);
+        assert_eq!(eventos.imagen_game_over(0.0), Some(20));
         eventos.iniciar_game_over(20, 0.0, true);
     }
 

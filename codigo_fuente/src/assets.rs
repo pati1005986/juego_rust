@@ -21,6 +21,7 @@ use std::io::{Cursor, Read, Write};
 
 include!("../../assets/fx/gui_sounds.rs");
 use gui_sounds::EfectoGui;
+include!("../../assets/fx/animations_sounds.rs");
 
 #[derive(Debug)]
 struct FotogramaGif {
@@ -64,9 +65,22 @@ pub struct Recursos {
     pub imagenes_evento: HashMap<u32, GifAnimado>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
     efectos_gui: HashMap<EfectoGui, (SoundData, f32)>,
+    efectos_animacion: HashMap<EfectoAnimacion, SoundData>,
+    fuente_final_mensaje: Option<Source>,
     musica_baile: Option<Source>,
     pub volumen_efectos: f32,
     pub volumen_musica: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EfectoAnimacion {
+    Intro,
+    Cansancio,
+    TransicionHistoria,
+    TransicionInfinito,
+    Caleidoscopio,
+    FinalMensaje,
+    FinalEmbestida,
 }
 
 impl Recursos {
@@ -114,6 +128,18 @@ impl Recursos {
             let wav = gui_sounds::sintetizar_wav(&mut rng, efecto);
             efectos_gui.insert(efecto, (SoundData::from_bytes(&wav), 1.0));
         }
+        let mut efectos_animacion = HashMap::new();
+        for (efecto, wav) in [
+            (EfectoAnimacion::Intro, intro()),
+            (EfectoAnimacion::Cansancio, cansancio()),
+            (EfectoAnimacion::TransicionHistoria, transicion(false)),
+            (EfectoAnimacion::TransicionInfinito, transicion(true)),
+            (EfectoAnimacion::Caleidoscopio, caleidoscopio()),
+            (EfectoAnimacion::FinalMensaje, final_mensaje()),
+            (EfectoAnimacion::FinalEmbestida, final_embestida()),
+        ] {
+            efectos_animacion.insert(efecto, SoundData::from_bytes(&wav));
+        }
 
         // Si no hay dispositivo de audio, crear una fuente falla: se juega mudo.
         let prueba = efectos
@@ -155,6 +181,8 @@ impl Recursos {
             imagenes_evento,
             efectos,
             efectos_gui,
+            efectos_animacion,
+            fuente_final_mensaje: None,
             musica_baile,
             volumen_efectos: 0.8,
             volumen_musica: 0.8,
@@ -221,6 +249,44 @@ impl Recursos {
                     "[recursos] no se pudo reproducir el efecto GUI {:?}: {error}",
                     efecto
                 ),
+            }
+        }
+
+    }
+
+    /// Reproduce una pista completa de animación desde su segundo 0.
+    pub fn reproducir_animacion(
+        &mut self,
+        ctx: &mut Context,
+        efecto: EfectoAnimacion,
+    ) {
+        if self.volumen_efectos <= 0.0 {
+            return;
+        }
+        let Some(datos) = self.efectos_animacion.get(&efecto) else {
+            return;
+        };
+        match Source::from_data(ctx, datos.clone()) {
+            Ok(mut fuente) => {
+                fuente.set_volume(self.volumen_efectos);
+                if efecto == EfectoAnimacion::FinalMensaje {
+                    let _ = fuente.play(ctx);
+                    self.fuente_final_mensaje = Some(fuente);
+                } else {
+                    let _ = fuente.play_detached(ctx);
+                }
+            }
+            Err(error) => eprintln!(
+                "[recursos] no se pudo reproducir la animación {:?}: {error}",
+                efecto
+            ),
+        }
+    }
+
+    pub fn detener_animacion(&mut self, ctx: &mut Context, efecto: EfectoAnimacion) {
+        if efecto == EfectoAnimacion::FinalMensaje {
+            if let Some(fuente) = self.fuente_final_mensaje.as_mut() {
+                let _ = fuente.stop(ctx);
             }
         }
     }

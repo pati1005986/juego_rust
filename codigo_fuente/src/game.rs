@@ -9,7 +9,7 @@
 //! con `--semilla` una partida es reproducible.
 
 use crate::ajustes::Ajustes;
-use crate::assets::{Progreso, Recursos};
+use crate::assets::{EfectoAnimacion, Progreso, Recursos};
 use crate::assets::gui_sounds::EfectoGui;
 use crate::caleidoscopio::AnimacionCaleidoscopio;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
@@ -514,6 +514,7 @@ pub struct Juego {
     animacion_cansancio: Option<crate::cansancio::AnimacionCansancio>,
     entrada: EntradaJugador,
     sonidos_pendientes: Vec<Sonido>,
+    sonidos_animacion_pendientes: Vec<EfectoAnimacion>,
     ultimo_toque_abajo_ms: Option<f64>,
     baile_activo: bool,
 
@@ -618,6 +619,7 @@ impl Juego {
             animacion_cansancio: None,
             entrada: EntradaJugador::default(),
             sonidos_pendientes: Vec::new(),
+            sonidos_animacion_pendientes: Vec::new(),
             ultimo_toque_abajo_ms: None,
             baile_activo: false,
             seleccion_menu: 0,
@@ -678,6 +680,13 @@ impl Juego {
         } else {
             EstadoJuego::Jugando
         };
+        if self.animacion_intro.is_some() {
+            self.sonidos_animacion_pendientes
+                .push(EfectoAnimacion::Intro);
+        } else if self.animacion_cansancio.is_some() {
+            self.sonidos_animacion_pendientes
+                .push(EfectoAnimacion::Cansancio);
+        }
         self.animacion_caleidoscopio = None;
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
@@ -1002,6 +1011,10 @@ impl Juego {
         } else {
             None
         };
+        if self.animacion_caleidoscopio.is_some() {
+            self.sonidos_animacion_pendientes
+                .push(EfectoAnimacion::Caleidoscopio);
+        }
         // En la historia, perder devuelve al nivel 1 (como el original).
         self.guardar_nivel_historia(1);
     }
@@ -1058,6 +1071,8 @@ impl Juego {
             self.guardar_progreso();
             self.eventos.iniciar_final_juego(self.reloj_ms);
             self.sonidos_pendientes.push(Sonido::Victoria);
+            self.sonidos_animacion_pendientes
+                .push(EfectoAnimacion::FinalMensaje);
             return;
         }
 
@@ -1080,6 +1095,8 @@ impl Juego {
             self.transicion_nivel = None;
             self.animacion_cansancio = Some(crate::cansancio::AnimacionCansancio::default());
             self.estado = EstadoJuego::Cansancio;
+            self.sonidos_animacion_pendientes
+                .push(EfectoAnimacion::Cansancio);
         } else {
             self.animacion_cansancio = None;
             let destino = Vec2::new(
@@ -1107,6 +1124,11 @@ impl Juego {
                 transicion: Some(transicion),
             });
             self.estado = EstadoJuego::Transicion;
+            self.sonidos_animacion_pendientes.push(if self.modo_infinito {
+                EfectoAnimacion::TransicionInfinito
+            } else {
+                EfectoAnimacion::TransicionHistoria
+            });
         }
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, self.modo_infinito);
@@ -2123,6 +2145,10 @@ impl EventHandler<GameError> for Juego {
         for sonido in sonidos {
             self.recursos.reproducir(ctx, sonido);
         }
+        let sonidos_animacion = std::mem::take(&mut self.sonidos_animacion_pendientes);
+        for efecto in sonidos_animacion {
+            self.recursos.reproducir_animacion(ctx, efecto);
+        }
 
         let baile_permitido =
             self.estado == EstadoJuego::Jugando && self.modo_infinito && self.jugador.es_morado();
@@ -2338,6 +2364,13 @@ impl EventHandler<GameError> for Juego {
                     .eventos
                     .tiempo_final_juego(self.reloj_ms)
                     .is_some_and(|tiempo| tiempo >= crate::final_juego::DURACION_S);
+                let en_embestida = self
+                    .eventos
+                    .tiempo_final_juego(self.reloj_ms)
+                    .is_some_and(|tiempo| {
+                        tiempo >= crate::final_juego::DURACION_S
+                            - crate::final_juego::FINAL_S
+                    });
                 if creditos_listos
                     && matches!(
                         tecla,
@@ -2345,6 +2378,15 @@ impl EventHandler<GameError> for Juego {
                     )
                 {
                     self.volver_al_menu();
+                } else if !creditos_listos
+                    && !en_embestida
+                    && matches!(tecla, KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space)
+                {
+                    self.eventos.saltar_final_juego(self.reloj_ms);
+                    self.recursos
+                        .detener_animacion(ctx, EfectoAnimacion::FinalMensaje);
+                    self.sonidos_animacion_pendientes
+                        .push(EfectoAnimacion::FinalEmbestida);
                 }
             }
             _ => {}
