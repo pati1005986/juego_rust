@@ -127,10 +127,6 @@ impl EventosVisuales {
         Some(((ahora_ms - inicio).max(0.0) / 1000.0) as f32)
     }
 
-    pub fn mostrar_despertar_game_over(&self) -> bool {
-        false
-    }
-
     pub fn imagen_game_over(&self, ahora_ms: f64) -> Option<u32> {
         let transcurrido = (ahora_ms - self.inicio_game_over_ms?).max(0.0);
         if self.modo_infinito_game_over {
@@ -259,16 +255,13 @@ mod tests {
     fn story_game_over_uses_the_three_new_images_from_level_twenty_to_thirty() {
         let mut eventos = EventosVisuales::default();
         eventos.iniciar_game_over(20, 0.0, false);
-        assert!(!eventos.mostrar_despertar_game_over());
         assert_eq!(eventos.imagen_game_over(0.0), Some(24));
         assert_eq!(eventos.imagen_game_over(3000.0), Some(25));
         assert_eq!(eventos.imagen_game_over(6000.0), Some(26));
 
         eventos.iniciar_game_over(30, 0.0, false);
-        assert!(!eventos.mostrar_despertar_game_over());
         assert_eq!(eventos.imagen_game_over(0.0), Some(24));
         eventos.iniciar_game_over(20, 0.0, true);
-        assert!(!eventos.mostrar_despertar_game_over());
     }
 
     #[test]
@@ -288,12 +281,9 @@ mod tests {
 
         eventos.entrar_nivel(20, 2000.0, false);
         assert_eq!(eventos.tiempo_final_juego(2100.0), None);
-        assert!(!eventos.mostrar_despertar_game_over());
 
         eventos.iniciar_game_over(20, 2200.0, false);
-        assert!(!eventos.mostrar_despertar_game_over());
         eventos.iniciar_final_juego(2300.0);
         assert_eq!(eventos.tiempo_final_juego(2400.0), Some(0.1));
-        assert!(!eventos.mostrar_despertar_game_over());
     }
 }

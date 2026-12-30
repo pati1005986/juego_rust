@@ -19,6 +19,9 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::io::{Cursor, Read, Write};
 
+include!("../../assets/fx/gui_sounds.rs");
+use gui_sounds::EfectoGui;
+
 #[derive(Debug)]
 struct FotogramaGif {
     imagen: Image,
@@ -60,8 +63,8 @@ pub struct Recursos {
     pub fondo_menu_victoria: Option<GifAnimado>,
     pub imagenes_evento: HashMap<u32, GifAnimado>,
     efectos: HashMap<Sonido, (SoundData, f32)>,
+    efectos_gui: HashMap<EfectoGui, (SoundData, f32)>,
     musica_baile: Option<Source>,
-    audio_disponible: bool,
     pub volumen_efectos: f32,
     pub volumen_musica: f32,
 }
@@ -101,10 +104,32 @@ impl Recursos {
             let wav = sintetizar_wav(&mut rng, frecuencia, duracion, final_, ruido);
             efectos.insert(sonido, (SoundData::from_bytes(&wav), volumen));
         }
+        let mut efectos_gui = HashMap::new();
+        for efecto in [
+            EfectoGui::Navegar,
+            EfectoGui::Cambiar,
+            EfectoGui::Confirmar,
+            EfectoGui::Volver,
+        ] {
+            let wav = gui_sounds::sintetizar_wav(&mut rng, efecto);
+            efectos_gui.insert(efecto, (SoundData::from_bytes(&wav), 1.0));
+        }
 
         // Si no hay dispositivo de audio, crear una fuente falla: se juega mudo.
-        let prueba = efectos.get(&Sonido::Paso).map(|(datos, _)| Source::from_data(ctx, datos.clone()));
-        let audio_disponible = matches!(prueba, Some(Ok(_)));
+        let prueba = efectos
+            .get(&Sonido::Paso)
+            .map(|(datos, _)| Source::from_data(ctx, datos.clone()));
+        let audio_disponible = match prueba {
+            Some(Ok(_)) => true,
+            Some(Err(error)) => {
+                eprintln!("[recursos] audio no disponible: {error}");
+                false
+            }
+            None => {
+                eprintln!("[recursos] no se encontró el efecto de prueba de audio");
+                false
+            }
+        };
         if !audio_disponible {
             eprintln!("[recursos] audio no disponible: el juego seguirá sin sonido");
         }
@@ -129,8 +154,8 @@ impl Recursos {
             fondo_menu_victoria,
             imagenes_evento,
             efectos,
+            efectos_gui,
             musica_baile,
-            audio_disponible,
             volumen_efectos: 0.8,
             volumen_musica: 0.8,
         }
@@ -162,13 +187,40 @@ impl Recursos {
 
     /// Reproduce un efecto sin bloquear (varios pueden sonar a la vez).
     pub fn reproducir(&self, ctx: &mut Context, sonido: Sonido) {
-        if !self.audio_disponible || self.volumen_efectos <= 0.0 {
+        if self.volumen_efectos <= 0.0 {
             return;
         }
+
         if let Some((datos, volumen)) = self.efectos.get(&sonido) {
-            if let Ok(mut fuente) = Source::from_data(ctx, datos.clone()) {
-                fuente.set_volume(volumen * self.volumen_efectos);
-                let _ = fuente.play_detached(ctx);
+            match Source::from_data(ctx, datos.clone()) {
+                Ok(mut fuente) => {
+                    fuente.set_volume(volumen * self.volumen_efectos);
+                    let _ = fuente.play_detached(ctx);
+                }
+                Err(error) => eprintln!(
+                    "[recursos] no se pudo reproducir el efecto {:?}: {error}",
+                    sonido
+                ),
+            }
+        }
+
+    }
+
+    /// Reproduce un efecto de interfaz sin bloquear.
+    pub fn reproducir_gui(&self, ctx: &mut Context, efecto: EfectoGui) {
+        if self.volumen_efectos <= 0.0 {
+            return;
+        }
+        if let Some((datos, volumen)) = self.efectos_gui.get(&efecto) {
+            match Source::from_data(ctx, datos.clone()) {
+                Ok(mut fuente) => {
+                    fuente.set_volume(volumen * self.volumen_efectos);
+                    let _ = fuente.play_detached(ctx);
+                }
+                Err(error) => eprintln!(
+                    "[recursos] no se pudo reproducir el efecto GUI {:?}: {error}",
+                    efecto
+                ),
             }
         }
     }

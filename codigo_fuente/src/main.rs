@@ -12,7 +12,6 @@ mod ajustes;
 #[allow(dead_code)]
 mod caleidoscopio;
 mod cansancio;
-mod despertar;
 mod enemy;
 mod eventos;
 mod final_juego;

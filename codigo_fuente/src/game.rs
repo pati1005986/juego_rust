@@ -10,6 +10,7 @@
 
 use crate::ajustes::Ajustes;
 use crate::assets::{Progreso, Recursos};
+use crate::assets::gui_sounds::EfectoGui;
 use crate::caleidoscopio::AnimacionCaleidoscopio;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
 use crate::eventos::EventosVisuales;
@@ -1149,11 +1150,14 @@ impl Juego {
         match tecla {
             KeyCode::Up | KeyCode::W => {
                 self.seleccion_menu = (self.seleccion_menu + opciones.len() - 1) % opciones.len();
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
             }
             KeyCode::Down | KeyCode::S => {
-                self.seleccion_menu = (self.seleccion_menu + 1) % opciones.len()
+                self.seleccion_menu = (self.seleccion_menu + 1) % opciones.len();
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
             }
             KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                self.recursos.reproducir_gui(ctx, EfectoGui::Confirmar);
                 match opciones[self.seleccion_menu] {
                     OpcionMenu::Continuar => {
                         self.iniciar_partida(self.nivel_continuar, false, false)
@@ -1166,7 +1170,9 @@ impl Juego {
                         self.iniciar_partida(1, true, true)
                     }
                     OpcionMenu::Infinito => self.intensidad_shake = 4.0,
-                    OpcionMenu::Ajustes => self.abrir_ajustes(EstadoJuego::Menu),
+                    OpcionMenu::Ajustes => {
+                        self.abrir_ajustes(EstadoJuego::Menu);
+                    }
                     OpcionMenu::Salir => ctx.request_quit(),
                 }
             }
@@ -1179,10 +1185,20 @@ impl Juego {
         let n = OPCIONES_PAUSA.len();
         self.seleccion_pausa = self.seleccion_pausa.min(n - 1);
         match tecla {
-            KeyCode::Escape => self.estado = EstadoJuego::Jugando,
-            KeyCode::Up | KeyCode::W => self.seleccion_pausa = (self.seleccion_pausa + n - 1) % n,
-            KeyCode::Down | KeyCode::S => self.seleccion_pausa = (self.seleccion_pausa + 1) % n,
+            KeyCode::Escape => {
+                self.estado = EstadoJuego::Jugando;
+                self.recursos.reproducir_gui(ctx, EfectoGui::Volver);
+            }
+            KeyCode::Up | KeyCode::W => {
+                self.seleccion_pausa = (self.seleccion_pausa + n - 1) % n;
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
+            }
+            KeyCode::Down | KeyCode::S => {
+                self.seleccion_pausa = (self.seleccion_pausa + 1) % n;
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
+            }
             KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
+                self.recursos.reproducir_gui(ctx, EfectoGui::Confirmar);
                 match OPCIONES_PAUSA[self.seleccion_pausa] {
                     OpcionPausa::Continuar => self.estado = EstadoJuego::Jugando,
                     OpcionPausa::Ajustes => self.abrir_ajustes(EstadoJuego::Pausa),
@@ -1205,16 +1221,38 @@ impl Juego {
 
     fn tecla_ajustes(&mut self, ctx: &mut Context, tecla: KeyCode) -> GameResult {
         match tecla {
-            KeyCode::Escape => self.cerrar_ajustes(),
-            KeyCode::Up | KeyCode::W => self.ajustes.mover_seleccion(-1),
-            KeyCode::Down | KeyCode::S => self.ajustes.mover_seleccion(1),
-            KeyCode::Left | KeyCode::A => self.aplicar_ajuste(ctx, -1)?,
-            KeyCode::Right | KeyCode::D => self.aplicar_ajuste(ctx, 1)?,
+            KeyCode::Escape => {
+                self.cerrar_ajustes();
+                self.recursos.reproducir_gui(ctx, EfectoGui::Volver);
+            }
+            KeyCode::Up | KeyCode::W => {
+                self.ajustes.mover_seleccion(-1);
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
+            }
+            KeyCode::Down | KeyCode::S => {
+                self.ajustes.mover_seleccion(1);
+                self.recursos.reproducir_gui(ctx, EfectoGui::Navegar);
+            }
+            KeyCode::Left | KeyCode::A => {
+                if self.aplicar_ajuste(ctx, -1)? {
+                    self.recursos.reproducir_gui(ctx, EfectoGui::Cambiar);
+                }
+            }
+            KeyCode::Right | KeyCode::D => {
+                if self.aplicar_ajuste(ctx, 1)? {
+                    self.recursos.reproducir_gui(ctx, EfectoGui::Cambiar);
+                }
+            }
             KeyCode::Return | KeyCode::NumpadEnter | KeyCode::Space => {
                 if self.ajustes.es_opcion_volver() {
                     self.cerrar_ajustes();
+                    self.recursos.reproducir_gui(ctx, EfectoGui::Volver);
                 } else {
-                    self.aplicar_ajuste(ctx, 1)?;
+                    if self.aplicar_ajuste(ctx, 1)? {
+                        self.recursos.reproducir_gui(ctx, EfectoGui::Cambiar);
+                    } else {
+                        self.recursos.reproducir_gui(ctx, EfectoGui::Confirmar);
+                    }
                 }
             }
             _ => {}
@@ -1222,10 +1260,10 @@ impl Juego {
         Ok(())
     }
 
-    fn aplicar_ajuste(&mut self, ctx: &mut Context, direccion: isize) -> GameResult {
+    fn aplicar_ajuste(&mut self, ctx: &mut Context, direccion: isize) -> GameResult<bool> {
         let resolucion = self.ajustes.seleccion_es_resolucion();
         if !self.ajustes.ajustar(direccion) {
-            return Ok(());
+            return Ok(false);
         }
         if resolucion {
             ctx.gfx
@@ -1234,7 +1272,8 @@ impl Juego {
         self.recursos.volumen_efectos = self.ajustes.volumen_interfaz();
         self.recursos.volumen_musica = self.ajustes.volumen_musica();
         self.recursos.actualizar_volumen_musica();
-        self.ajustes.guardar(ctx)
+        self.ajustes.guardar(ctx)?;
+        Ok(true)
     }
 
     fn volver_al_menu(&mut self) {
@@ -1693,9 +1732,8 @@ impl Juego {
                         .animacion_caleidoscopio
                         .as_ref()
                         .is_some_and(|animacion| !animacion.terminada());
-                let cubierto = caleidoscopio
-                    || self.eventos.mostrar_despertar_game_over()
-                    || self.eventos.imagen_game_over(self.reloj_ms).is_some();
+                let cubierto =
+                    caleidoscopio || self.eventos.imagen_game_over(self.reloj_ms).is_some();
                 if cubierto {
                     0.0
                 } else {
@@ -2152,16 +2190,8 @@ impl EventHandler<GameError> for Juego {
                 if let Some(imagen) = self.eventos.imagen_game_over(self.reloj_ms) {
                     self.dibujar_imagen_evento(&mut escena, imagen, 1.0)?;
                 } else {
-                    let despertar = self.eventos.mostrar_despertar_game_over();
-                    if despertar {
-                        crate::despertar::dibujar(
-                            ctx,
-                            &mut escena,
-                            self.eventos.tiempo_game_over(self.reloj_ms),
-                        )?;
-                    }
                     let caleidoscopio =
-                        if !despertar && self.eventos.mostrar_caleidoscopio_game_over() {
+                        if self.eventos.mostrar_caleidoscopio_game_over() {
                             if let Some(animacion) = &self.animacion_caleidoscopio {
                                 if !animacion.terminada() {
                                     animacion.dibujar(
@@ -2182,7 +2212,7 @@ impl EventHandler<GameError> for Juego {
                     self.velo(
                         ctx,
                         &mut escena,
-                        if caleidoscopio || despertar {
+                        if caleidoscopio {
                             0.3
                         } else {
                             0.55
