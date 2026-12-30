@@ -11,6 +11,7 @@ license = "MIT"
 # esa re-exportación para que los tipos de vectores coincidan siempre con los
 # que espera `DrawParam`, sin arriesgar dos versiones distintas de glam.
 ggez = "0.9.3"
+crevice = "0.13"
 # Decodificación de GIF animados, composición y duración de fotogramas.
 # `ico` permite decodificar el icono integrado de la ventana.
 image = { version = "0.24.9", default-features = false, features = ["gif", "ico"] }

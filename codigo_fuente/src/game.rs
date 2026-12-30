@@ -8,7 +8,7 @@
 //! la versión Pygame. Toda la aleatoriedad sale de un único `StdRng`, así que
 //! con `--semilla` una partida es reproducible.
 
-use crate::ajustes::Ajustes;
+use crate::ajustes::{Ajustes, CalidadGrafica};
 use crate::assets::{EfectoAnimacion, Progreso, Recursos};
 use crate::assets::gui_sounds::EfectoGui;
 use crate::caleidoscopio::AnimacionCaleidoscopio;
@@ -25,6 +25,7 @@ use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::{Context, GameError, GameResult};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use crevice::std140::AsStd140;
 
 // ---------------------------------------------------------------------------
 // Constantes
@@ -64,6 +65,55 @@ const DURACION_COMBO_MS: f64 = 2000.0;
 const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
 const DURACION_CARTEL_NIVEL: i32 = 110;
 const GRACIA_ENEMIGOS_S: f32 = 1.5;
+
+#[derive(Debug, Clone, Copy, AsStd140)]
+struct ConfigCrt {
+    retro_ancho: f32,
+    retro_alto: f32,
+    cuantizacion: f32,
+    fuerza_scanlines: f32,
+    aberracion: f32,
+    vignette: f32,
+    curva: f32,
+    mascara: f32,
+}
+
+impl ConfigCrt {
+    fn por_calidad(calidad: CalidadGrafica) -> Self {
+        match calidad {
+            CalidadGrafica::Baja => Self {
+                retro_ancho: 160.0,
+                retro_alto: 120.0,
+                cuantizacion: 15.0,
+                fuerza_scanlines: 0.0,
+                aberracion: 0.0,
+                vignette: 0.0,
+                curva: 0.0,
+                mascara: 1.0,
+            },
+            CalidadGrafica::Media => Self {
+                retro_ancho: 320.0,
+                retro_alto: 240.0,
+                cuantizacion: 31.0,
+                fuerza_scanlines: 0.09,
+                aberracion: 0.0012,
+                vignette: 0.28,
+                curva: 0.06,
+                mascara: 0.94,
+            },
+            CalidadGrafica::Alta => Self {
+                retro_ancho: 320.0,
+                retro_alto: 240.0,
+                cuantizacion: 63.0,
+                fuerza_scanlines: 0.045,
+                aberracion: 0.0006,
+                vignette: 0.18,
+                curva: 0.03,
+                mascara: 0.97,
+            },
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Curva de dificultad
@@ -525,9 +575,15 @@ pub struct Juego {
 
     // --- Presentación CRT ---
     imagen_escena: graphics::Image,
+    imagen_escena_alta: graphics::Image,
     imagen_fondo_pixel: graphics::Image,
+    imagen_fondo_pixel_baja: graphics::Image,
+    imagen_fondo_pixel_alta: graphics::Image,
     imagen_transicion_pixel: graphics::Image,
+    imagen_transicion_pixel_baja: graphics::Image,
+    imagen_transicion_pixel_alta: graphics::Image,
     shader_crt: graphics::Shader,
+    parametros_crt: graphics::ShaderParams<ConfigCrt>,
 }
 
 impl Juego {
@@ -545,11 +601,32 @@ impl Juego {
             ALTO as u32,
             1,
         );
+        let imagen_escena_alta = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO as u32 * 2,
+            ALTO as u32 * 2,
+            1,
+        );
         let imagen_fondo_pixel = graphics::Image::new_canvas_image(
             ctx,
             graphics::ImageFormat::Rgba8UnormSrgb,
             ANCHO_FONDO_PIXEL,
             ALTO_FONDO_PIXEL,
+            1,
+        );
+        let imagen_fondo_pixel_baja = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            200,
+            150,
+            1,
+        );
+        let imagen_fondo_pixel_alta = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO as u32,
+            ALTO as u32,
             1,
         );
         let imagen_transicion_pixel = graphics::Image::new_canvas_image(
@@ -559,9 +636,26 @@ impl Juego {
             ALTO_TRANSICION_PIXEL,
             1,
         );
+        let imagen_transicion_pixel_baja = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            200,
+            150,
+            1,
+        );
+        let imagen_transicion_pixel_alta = graphics::Image::new_canvas_image(
+            ctx,
+            graphics::ImageFormat::Rgba8UnormSrgb,
+            ANCHO as u32,
+            ALTO as u32,
+            1,
+        );
         let shader_crt = graphics::ShaderBuilder::new()
             .fragment_code(include_str!("../assets/shaders/crt.wgsl"))
             .build(&ctx.gfx)?;
+        let config_crt = ConfigCrt::por_calidad(ajustes.calidad_grafica());
+        let parametros_crt =
+            graphics::ShaderParamsBuilder::new(&config_crt).build(ctx);
         let mut rng = match semilla {
             Some(s) => StdRng::seed_from_u64(s),
             None => StdRng::from_entropy(),
@@ -575,7 +669,7 @@ impl Juego {
         // Un nivel de fondo para que el menú no arranque vacío.
         let nivel = generar_nivel(&mut rng, 1, false);
         let jugador = crear_jugador(&mut rng, nivel.hue_jugador);
-        let particulas_fondo = (0..24)
+        let particulas_fondo = (0..36)
             .map(|_| ParticulaAbstracta {
                 posicion: Vec2::new(
                     rng.gen_range(0.0..ANCHO as f32),
@@ -588,7 +682,7 @@ impl Juego {
             })
             .collect();
 
-        Ok(Self {
+        let mut juego = Self {
             estado: EstadoJuego::AdvertenciaFotosensibilidad,
             estado_antes_ajustes: EstadoJuego::Menu,
             ajustes,
@@ -626,10 +720,18 @@ impl Juego {
             seleccion_pausa: 0,
             pantalla_completa: false,
             imagen_escena,
+            imagen_escena_alta,
             imagen_fondo_pixel,
+            imagen_fondo_pixel_baja,
+            imagen_fondo_pixel_alta,
             imagen_transicion_pixel,
+            imagen_transicion_pixel_baja,
+            imagen_transicion_pixel_alta,
             shader_crt,
-        })
+            parametros_crt,
+        };
+        juego.aplicar_calidad();
+        Ok(juego)
     }
 
     // ------------------------------------------------------------------
@@ -690,6 +792,7 @@ impl Juego {
         self.animacion_caleidoscopio = None;
         self.eventos
             .entrar_nivel(self.nivel, self.reloj_ms, modo_infinito);
+        self.aplicar_calidad();
         if self
             .eventos
             .flashback_especial_actual(self.reloj_ms)
@@ -948,6 +1051,10 @@ impl Juego {
     }
 
     fn mover_enemigos(&mut self) {
+        let factor = self.ajustes.factor_particulas_efecto();
+        for entidad in &mut self.entidades {
+            entidad.establecer_factor_particulas(factor);
+        }
         for entidad in &mut self.entidades {
             entidad.mover(&self.plataformas, &mut self.jugador, &mut self.rng);
         }
@@ -1294,8 +1401,17 @@ impl Juego {
         self.recursos.volumen_efectos = self.ajustes.volumen_interfaz();
         self.recursos.volumen_musica = self.ajustes.volumen_musica();
         self.recursos.actualizar_volumen_musica();
+        self.aplicar_calidad();
         self.ajustes.guardar(ctx)?;
         Ok(true)
+    }
+
+    fn aplicar_calidad(&mut self) {
+        let factor = self.ajustes.factor_particulas_efecto();
+        self.jugador.establecer_factor_particulas(factor);
+        for entidad in &mut self.entidades {
+            entidad.establecer_factor_particulas(factor);
+        }
     }
 
     fn volver_al_menu(&mut self) {
@@ -1361,29 +1477,33 @@ impl Juego {
     ) -> GameResult {
         let mut fondo = MeshBuilder::new();
         self.dibujar_fondo(&mut fondo, tiempo, hue, gris, nivel)?;
-        let mut fondo_pixel = Canvas::from_image(
-            ctx,
-            self.imagen_fondo_pixel.clone(),
-            Color::BLACK,
-        );
+        let (imagen, ancho, alto) = match self.ajustes.calidad_grafica() {
+            CalidadGrafica::Baja => (&self.imagen_fondo_pixel_baja, 200, 150),
+            CalidadGrafica::Media => (&self.imagen_fondo_pixel, 400, 300),
+            CalidadGrafica::Alta => (&self.imagen_fondo_pixel_alta, 800, 600),
+        };
+        let mut fondo_pixel =
+            Canvas::from_image(ctx, imagen.clone(), Color::BLACK);
         fondo_pixel.set_screen_coordinates(graphics::Rect::new(
             0.0,
             0.0,
-            ANCHO_FONDO_PIXEL as f32,
-            ALTO_FONDO_PIXEL as f32,
+            ancho as f32,
+            alto as f32,
         ));
         fondo_pixel.set_sampler(graphics::Sampler::nearest_clamp());
         fondo_pixel.draw(
             &Mesh::from_data(ctx, fondo.build()),
             DrawParam::new()
                 .dest(desplazamiento * 0.2)
-                .scale(Vec2::splat(0.5)),
+                .scale(Vec2::splat(self.ajustes.escala_dibujo_fondo())),
         );
         fondo_pixel.finish(ctx)?;
         lienzo.set_sampler(graphics::Sampler::nearest_clamp());
         lienzo.draw(
-            &self.imagen_fondo_pixel,
-            DrawParam::new().dest(Vec2::ZERO).scale(Vec2::splat(2.0)),
+            imagen,
+            DrawParam::new()
+                .dest(Vec2::ZERO)
+                .scale(Vec2::splat(self.ajustes.escala_presentacion_fondo())),
         );
         lienzo.set_default_sampler();
         Ok(())
@@ -1466,11 +1586,13 @@ impl Juego {
             .and_then(|t| t.transicion.take());
         if let Some((tiempo_transicion, duracion_transicion, escena)) = estado_transicion {
             let avance = crate::transicion::progreso(tiempo_transicion, duracion_transicion);
-            let mut transicion_pixel = Canvas::from_image(
-                ctx,
-                self.imagen_transicion_pixel.clone(),
-                Color::BLACK,
-            );
+            let imagen_transicion = match self.ajustes.calidad_grafica() {
+                CalidadGrafica::Baja => &self.imagen_transicion_pixel_baja,
+                CalidadGrafica::Media => &self.imagen_transicion_pixel,
+                CalidadGrafica::Alta => &self.imagen_transicion_pixel_alta,
+            };
+            let mut transicion_pixel =
+                Canvas::from_image(ctx, imagen_transicion.clone(), Color::BLACK);
             transicion_pixel.set_screen_coordinates(graphics::Rect::new(
                 0.0,
                 0.0,
@@ -1551,8 +1673,10 @@ impl Juego {
             transicion_pixel.finish(ctx)?;
             lienzo.set_sampler(graphics::Sampler::nearest_clamp());
             lienzo.draw(
-                &self.imagen_transicion_pixel,
-                DrawParam::new().dest(Vec2::ZERO).scale(Vec2::splat(2.0)),
+                imagen_transicion,
+                DrawParam::new()
+                    .dest(Vec2::ZERO)
+                    .scale(Vec2::splat(self.ajustes.escala_presentacion_transicion())),
             );
             lienzo.set_default_sampler();
             if let Some(t) = self.transicion_nivel.as_mut() {
@@ -2168,7 +2292,12 @@ impl EventHandler<GameError> for Juego {
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
         let coordenadas_logicas = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
-        let mut escena = Canvas::from_image(ctx, self.imagen_escena.clone(), Color::BLACK);
+        let imagen_escena = if self.ajustes.supersampling_escena() {
+            self.imagen_escena_alta.clone()
+        } else {
+            self.imagen_escena.clone()
+        };
+        let mut escena = Canvas::from_image(ctx, imagen_escena.clone(), Color::BLACK);
         escena.set_screen_coordinates(coordenadas_logicas);
         // La escena se estira hasta llenar la ventana, sin franjas negras.
         // Textos y paneles van en su propia capa, sobre el fotograma ya
@@ -2301,8 +2430,17 @@ impl EventHandler<GameError> for Juego {
         let mut lienzo = Canvas::from_frame(ctx, Color::BLACK);
         lienzo.set_screen_coordinates(coordenadas_logicas);
         lienzo.set_sampler(graphics::Sampler::nearest_clamp());
-        lienzo.set_shader(&self.shader_crt);
-        lienzo.draw(&self.imagen_escena, DrawParam::default());
+        if self.ajustes.usar_crt() {
+            let config = ConfigCrt::por_calidad(self.ajustes.calidad_grafica());
+            self.parametros_crt.set_uniforms(ctx, &config);
+            lienzo.set_shader(&self.shader_crt);
+            lienzo.set_shader_params(&self.parametros_crt);
+        }
+        lienzo.draw(
+            &imagen_escena,
+            DrawParam::new()
+                .scale(Vec2::splat(self.ajustes.escala_presentacion_escena())),
+        );
         lienzo.finish(ctx)?;
         interfaz.finish(ctx)
     }

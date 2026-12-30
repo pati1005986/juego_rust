@@ -1474,6 +1474,7 @@ dependencies = [
 name = "mi_juego_rust"
 version = "0.1.0"
 dependencies = [
+ "crevice",
  "ggez",
  "image",
  "rand 0.8.8",

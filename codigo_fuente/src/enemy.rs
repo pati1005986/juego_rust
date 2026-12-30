@@ -1405,6 +1405,14 @@ pub enum Entidad {
 }
 
 impl Entidad {
+    pub fn establecer_factor_particulas(&mut self, factor: f32) {
+        if let Entidad::Perseguidor(perseguidor) = self {
+            perseguidor.clon.establecer_factor_particulas(factor);
+        }
+    }
+}
+
+impl Entidad {
     pub fn activa(&self) -> bool {
         match self {
             Entidad::Gris(e) => e.activa,

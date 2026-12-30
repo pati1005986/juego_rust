@@ -102,12 +102,68 @@ impl Ajustes {
         ESCALAS_UI[self.escala_ui]
     }
 
+    pub fn calidad_grafica(&self) -> CalidadGrafica {
+        match self.calidad_grafica {
+            0 => CalidadGrafica::Baja,
+            1 => CalidadGrafica::Media,
+            _ => CalidadGrafica::Alta,
+        }
+    }
+
     pub fn bandas_fondo(&self) -> usize {
-        [16, 32, 48][self.calidad_grafica]
+        [8, 32, 64][self.calidad_grafica]
     }
 
     pub fn particulas_fondo(&self) -> usize {
-        [6, 12, 24][self.calidad_grafica]
+        [4, 12, 36][self.calidad_grafica]
+    }
+
+    pub fn factor_particulas_efecto(&self) -> f32 {
+        [0.5, 1.0, 1.5][self.calidad_grafica]
+    }
+
+    pub fn usar_crt(&self) -> bool {
+        self.calidad_grafica != 0
+    }
+
+    pub fn tamano_fondo(&self) -> (u32, u32) {
+        match self.calidad_grafica() {
+            CalidadGrafica::Baja => (200, 150),
+            CalidadGrafica::Media => (400, 300),
+            CalidadGrafica::Alta => (800, 600),
+        }
+    }
+
+    pub fn escala_dibujo_fondo(&self) -> f32 {
+        match self.calidad_grafica() {
+            CalidadGrafica::Baja => 0.25,
+            CalidadGrafica::Media => 0.5,
+            CalidadGrafica::Alta => 1.0,
+        }
+    }
+
+    pub fn escala_presentacion_fondo(&self) -> f32 {
+        match self.calidad_grafica() {
+            CalidadGrafica::Baja => 4.0,
+            CalidadGrafica::Media => 2.0,
+            CalidadGrafica::Alta => 1.0,
+        }
+    }
+
+    pub fn escala_presentacion_transicion(&self) -> f32 {
+        self.escala_presentacion_fondo()
+    }
+
+    pub fn supersampling_escena(&self) -> bool {
+        self.calidad_grafica() == CalidadGrafica::Alta
+    }
+
+    pub fn escala_presentacion_escena(&self) -> f32 {
+        if self.supersampling_escena() {
+            0.5
+        } else {
+            1.0
+        }
     }
 
     pub fn mover_seleccion(&mut self, direccion: isize) {
@@ -356,12 +412,12 @@ mod pruebas {
         ajustes.mover_seleccion(3);
         assert_eq!(ajustes.bandas_fondo(), 32);
         assert!(ajustes.ajustar(-1));
-        assert_eq!(ajustes.bandas_fondo(), 16);
+        assert_eq!(ajustes.bandas_fondo(), 8);
         assert!(ajustes.ajustar(1));
         assert_eq!(ajustes.bandas_fondo(), 32);
         assert!(ajustes.ajustar(1));
-        assert_eq!(ajustes.bandas_fondo(), 48);
-        assert_eq!(ajustes.particulas_fondo(), 24);
+        assert_eq!(ajustes.bandas_fondo(), 64);
+        assert_eq!(ajustes.particulas_fondo(), 36);
     }
 }
 
@@ -385,3 +441,10 @@ fn dibujar_texto(
     lienzo.draw(&texto, sombra);
     lienzo.draw(&texto, DrawParam::new().dest(posicion).color(color));
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalidadGrafica {
+    Baja,
+    Media,
+    Alta,
+}
+

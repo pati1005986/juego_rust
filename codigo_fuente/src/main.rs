@@ -23,7 +23,7 @@ mod player;
 #[allow(dead_code)]
 mod transicion;
 
-use ggez::conf::{WindowMode, WindowSetup};
+use ggez::conf::{NumSamples, WindowMode, WindowSetup};
 use ggez::winit::window::Icon;
 use ggez::{event, ContextBuilder, GameError, GameResult};
 use std::env;
@@ -86,6 +86,22 @@ fn icono_integrado() -> GameResult<Icon> {
         .map_err(|error| GameError::ResourceLoadError(format!("no se pudo crear el icono: {error:?}")))
 }
 
+fn muestras_guardadas(rutas_recursos: &[PathBuf]) -> NumSamples {
+    for ruta in rutas_recursos {
+        let Ok(contenido) = std::fs::read_to_string(ruta.join("ajustes.txt")) else {
+            continue;
+        };
+        let calidad = contenido.lines().find_map(|linea| {
+            let (clave, valor) = linea.split_once('=')?;
+            (clave.trim() == "calidad_grafica").then(|| valor.trim().parse::<usize>().ok())?
+        });
+        if calidad == Some(2) {
+            return NumSamples::Four;
+        }
+    }
+    NumSamples::One
+}
+
 fn main() -> GameResult {
     let argumentos = leer_argumentos();
 
@@ -94,10 +110,12 @@ fn main() -> GameResult {
         eprintln!("[inicio] no se encontró la carpeta assets junto al ejecutable");
     }
 
+    let muestras = muestras_guardadas(&rutas_recursos);
     let mut constructor = ContextBuilder::new("Bazio", "Bazio")
         .window_setup(
             WindowSetup::default()
                 .title("BAZIO")
+                .samples(muestras)
                 .vsync(true),
         )
         .window_mode(

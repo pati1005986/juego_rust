@@ -131,6 +131,7 @@ pub struct Jugador {
     dash_direccion: i32,
     pub dash_ejecutado_este_frame: bool,
     rastro: Vec<Rastro>,
+    factor_particulas: f32,
 
     // --- Postura ---
     pub direccion: i32,
@@ -275,6 +276,7 @@ impl Jugador {
             dash_direccion: 1,
             dash_ejecutado_este_frame: false,
             rastro: Vec::new(),
+            factor_particulas: 1.0,
             direccion: 1,
             agachado: false,
             agachado_animacion: 0.0,
@@ -1180,7 +1182,9 @@ impl Jugador {
         dispersion: f32,
         sesgo_x: f32,
     ) {
-        let cantidad = cantidad.min(Self::MAX_PARTICULAS.saturating_sub(self.particulas.len()));
+        let cantidad = ((cantidad as f32 * self.factor_particulas).round() as usize)
+            .max(1)
+            .min(Self::MAX_PARTICULAS.saturating_sub(self.particulas.len()));
         for _ in 0..cantidad {
             let angulo = rng.gen_range(PI * 0.15..PI * 0.85);
             let rapidez = rng.gen_range(1.2..3.0);
@@ -1194,6 +1198,11 @@ impl Jugador {
                 tam: rng.gen_range(2.5..4.5),
             });
         }
+
+    }
+
+    pub fn establecer_factor_particulas(&mut self, factor: f32) {
+        self.factor_particulas = factor.clamp(0.25, 2.0);
     }
 
     fn actualizar_particulas(&mut self) {
