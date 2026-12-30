@@ -575,7 +575,6 @@ pub struct Juego {
 
     // --- Presentación CRT ---
     imagen_escena: graphics::Image,
-    imagen_escena_alta: graphics::Image,
     imagen_fondo_pixel: graphics::Image,
     imagen_fondo_pixel_baja: graphics::Image,
     imagen_fondo_pixel_alta: graphics::Image,
@@ -599,13 +598,6 @@ impl Juego {
             graphics::ImageFormat::Rgba8UnormSrgb,
             ANCHO as u32,
             ALTO as u32,
-            1,
-        );
-        let imagen_escena_alta = graphics::Image::new_canvas_image(
-            ctx,
-            graphics::ImageFormat::Rgba8UnormSrgb,
-            ANCHO as u32 * 2,
-            ALTO as u32 * 2,
             1,
         );
         let imagen_fondo_pixel = graphics::Image::new_canvas_image(
@@ -720,7 +712,6 @@ impl Juego {
             seleccion_pausa: 0,
             pantalla_completa: false,
             imagen_escena,
-            imagen_escena_alta,
             imagen_fondo_pixel,
             imagen_fondo_pixel_baja,
             imagen_fondo_pixel_alta,
@@ -2292,11 +2283,7 @@ impl EventHandler<GameError> for Juego {
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
         let coordenadas_logicas = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
-        let imagen_escena = if self.ajustes.supersampling_escena() {
-            self.imagen_escena_alta.clone()
-        } else {
-            self.imagen_escena.clone()
-        };
+        let imagen_escena = self.imagen_escena.clone();
         let mut escena = Canvas::from_image(ctx, imagen_escena.clone(), Color::BLACK);
         escena.set_screen_coordinates(coordenadas_logicas);
         // La escena se estira hasta llenar la ventana, sin franjas negras.
@@ -2436,11 +2423,7 @@ impl EventHandler<GameError> for Juego {
             lienzo.set_shader(&self.shader_crt);
             lienzo.set_shader_params(&self.parametros_crt);
         }
-        lienzo.draw(
-            &imagen_escena,
-            DrawParam::new()
-                .scale(Vec2::splat(self.ajustes.escala_presentacion_escena())),
-        );
+        lienzo.draw(&imagen_escena, DrawParam::default());
         lienzo.finish(ctx)?;
         interfaz.finish(ctx)
     }

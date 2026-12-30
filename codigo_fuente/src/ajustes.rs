@@ -154,18 +154,6 @@ impl Ajustes {
         self.escala_presentacion_fondo()
     }
 
-    pub fn supersampling_escena(&self) -> bool {
-        self.calidad_grafica() == CalidadGrafica::Alta
-    }
-
-    pub fn escala_presentacion_escena(&self) -> f32 {
-        if self.supersampling_escena() {
-            0.5
-        } else {
-            1.0
-        }
-    }
-
     pub fn mover_seleccion(&mut self, direccion: isize) {
         self.seleccion =
             (self.seleccion as isize + direccion).rem_euclid(CANTIDAD_OPCIONES as isize) as usize;
