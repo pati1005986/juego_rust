@@ -522,7 +522,11 @@ mod dibujo {
     }
 
     pub fn duracion_total() -> f32 {
-        TOTAL_MS as f32 / 1000.0
+        let mut total = 1500 + 2600;
+        for pagina in PAGINAS {
+            total += pagina_ms(&crate::localizacion::traducir(pagina));
+        }
+        total as f32 / 1000.0
     }
 
     /// Filas 5x7 de cada letra y el signo que lleva encima (tilde).
@@ -550,6 +554,7 @@ mod dibujo {
     }
 
     fn escribir(l: &mut Lienzo, texto: &str, x: i32, y: i32, tam: i32, color: u8) {
+        let texto = crate::localizacion::traducir(texto);
         for (i, c) in texto.chars().enumerate() {
             let (filas, tilde) = glifo(c);
             let gx = x + i as i32 * 6 * tam;
@@ -592,14 +597,15 @@ mod dibujo {
 
     /// Cartela de cómic a la derecha, con el texto escribiéndose.
     fn cartela(l: &mut Lienzo, x0: i32, pagina: &str, edad: f32) {
+        let pagina = crate::localizacion::traducir(pagina);
         let (x1, util) = (l.w - 4, l.w - 4 - x0 - 14);
         // letra grande si cabe; si la pantalla es estrecha, letra pequeña
         let mut tam = 2;
-        let mut lineas = partir(pagina, (util / (6 * tam)).max(1) as usize);
+        let mut lineas = partir(&pagina, (util / (6 * tam)).max(1) as usize);
         let larga = lineas.iter().any(|s| s.chars().count() as i32 * 6 * tam > util + tam);
         if larga || lineas.len() as i32 * 10 * tam > l.h - 20 {
             tam = 1;
-            lineas = partir(pagina, (util / 6).max(1) as usize);
+            lineas = partir(&pagina, (util / 6).max(1) as usize);
         }
         let alto = lineas.len() as i32 * 10 * tam + 14;
         let salto = (14.0 * (-edad * 10.0).exp() * (edad * 30.0).cos()) as i32;
@@ -638,11 +644,15 @@ mod dibujo {
 
     /// Imagen RGBA (w x h) del instante `t`.
     pub fn cuadro(t: f32, w: i32, h: i32) -> Vec<u8> {
+        let paginas: Vec<String> = PAGINAS
+            .iter()
+            .map(|pagina| crate::localizacion::traducir(pagina))
+            .collect();
         // página actual y tiempo transcurrido dentro de ella
         let mut resto = t - INICIO_S;
         let mut pagina = None;
         if resto >= 0.0 {
-            for (i, p) in PAGINAS.iter().enumerate() {
+            for (i, p) in paginas.iter().enumerate() {
                 if resto < duracion_pagina(p) {
                     pagina = Some((i, resto));
                     break;
@@ -687,7 +697,7 @@ mod dibujo {
         v.escala *= 1.0 + 0.07 * (-latido * 9.0).exp();
 
         let susto = match indice { 1 | 4 | 6 | 7 => 1.0, _ => 0.35 };
-        let mirada = if pagina.is_some() && edad * LETRAS_POR_S < largo(PAGINAS[indice]) as f32 {
+        let mirada = if pagina.is_some() && edad * LETRAS_POR_S < largo(&paginas[indice]) as f32 {
             (edad * 2.2).sin() * 0.3 + 0.7 // mira hacia el texto mientras aparece
         } else {
             0.0
@@ -714,7 +724,7 @@ mod dibujo {
             }
         }
         if let Some((i, e)) = pagina {
-            cartela(&mut l, vw + 12, PAGINAS[i], e);
+            cartela(&mut l, vw + 12, &paginas[i], e);
         }
         if latido < 0.45 {
             let tam = 3 + (3.0 * (-latido * 14.0).exp()) as i32;

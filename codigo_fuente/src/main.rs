@@ -18,6 +18,7 @@ mod final_juego;
 mod fondo;
 mod game;
 mod intro;
+mod localizacion;
 mod physics;
 mod player;
 #[allow(dead_code)]
@@ -87,6 +88,18 @@ fn icono_integrado() -> GameResult<Icon> {
 }
 
 fn muestras_guardadas(rutas_recursos: &[PathBuf]) -> NumSamples {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if let Ok(contenido) = std::fs::read_to_string(parent.join("ajustes.txt")) {
+                if contenido.lines().any(|linea| {
+                    let Some((clave, valor)) = linea.split_once('=') else { return false };
+                    clave.trim() == "calidad_grafica" && valor.trim() == "2"
+                }) {
+                    return NumSamples::Four;
+                }
+            }
+        }
+    }
     for ruta in rutas_recursos {
         let Ok(contenido) = std::fs::read_to_string(ruta.join("ajustes.txt")) else {
             continue;

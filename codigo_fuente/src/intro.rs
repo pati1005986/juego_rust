@@ -185,6 +185,7 @@ mod dibujo {
 
         /// Onomatopeya gigante en letras de 5x7.
         fn rotulo(&mut self, texto: &str, edad: f32) {
+            let texto = crate::localizacion::traducir(texto);
             let n = texto.chars().count() as i32;
             let base = ((self.w as f32 * 0.86) as i32 / (n * 6)).clamp(1, self.h / 40);
             let tam = base + (base as f32 * (-edad * 14.0).exp()).round() as i32;

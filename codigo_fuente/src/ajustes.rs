@@ -4,14 +4,14 @@ use ggez::graphics::{
     self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextAlign, TextLayout,
 };
 use ggez::{Context, GameResult};
-use std::io::{Read, Write};
+use crate::localizacion::{establecer_idioma, Idioma};
 
 const RUTA_AJUSTES: &str = "/ajustes.txt";
 const RESOLUCIONES: [(u32, u32); 4] = [(800, 600), (1024, 768), (1280, 720), (1920, 1080)];
 const VOLUMENES: [f32; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 const ESCALAS_UI: [f32; 5] = [0.8, 0.9, 1.0, 1.1, 1.2];
 const CALIDADES: [&str; 3] = ["BAJA", "MEDIA", "ALTA"];
-const CANTIDAD_OPCIONES: usize = 6;
+const CANTIDAD_OPCIONES: usize = 7;
 
 #[derive(Debug, Clone)]
 pub struct Ajustes {
@@ -20,6 +20,7 @@ pub struct Ajustes {
     volumen_musica: usize,
     calidad_grafica: usize,
     escala_ui: usize,
+    idioma: Idioma,
     seleccion: usize,
 }
 
@@ -31,19 +32,26 @@ impl Default for Ajustes {
             volumen_musica: 8,
             calidad_grafica: 1,
             escala_ui: 2,
+            idioma: Idioma::Espanol,
             seleccion: 0,
         }
     }
 }
 
 impl Ajustes {
-    pub fn cargar(ctx: &Context) -> Self {
+    pub fn cargar() -> Self {
         let mut contenido = String::new();
-        let mut archivo = match ctx.fs.open(RUTA_AJUSTES) {
-            Ok(archivo) => archivo,
-            Err(_) => return Self::default(),
+        let Ok(exe) = std::env::current_exe() else {
+            return Self::default();
         };
-        if let Err(error) = archivo.read_to_string(&mut contenido) {
+        let Some(parent) = exe.parent() else {
+            return Self::default();
+        };
+        let ruta = parent.join("ajustes.txt");
+        if let Err(error) = std::fs::read_to_string(&ruta).and_then(|texto| {
+            contenido = texto;
+            Ok(())
+        }) {
             eprintln!("[ajustes] no se pudo leer {RUTA_AJUSTES}: {error}");
             return Self::default();
         }
@@ -62,19 +70,25 @@ impl Ajustes {
                 "volumen_musica" => ajustes.volumen_musica = valor.min(VOLUMENES.len() - 1),
                 "calidad_grafica" => ajustes.calidad_grafica = valor.min(CALIDADES.len() - 1),
                 "escala_ui" => ajustes.escala_ui = valor.min(ESCALAS_UI.len() - 1),
+                "idioma" => ajustes.idioma = Idioma::desde_id(valor),
                 _ => {}
             }
         }
+        establecer_idioma(ajustes.idioma);
         ajustes
     }
 
-    pub fn guardar(&self, ctx: &Context) -> GameResult {
+    pub fn guardar(&self) -> GameResult {
         let contenido = format!(
-            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\nescala_ui={}\n",
-            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.escala_ui
+            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\nescala_ui={}\nidioma={}\n",
+            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.escala_ui, self.idioma.id()
         );
-        let mut archivo = ctx.fs.create(RUTA_AJUSTES)?;
-        archivo.write_all(contenido.as_bytes())?;
+        let exe = std::env::current_exe()?;
+        let parent = exe.parent().ok_or_else(|| {
+            ggez::GameError::ResourceLoadError("no se pudo localizar la carpeta del ejecutable".to_string())
+        })?;
+        std::fs::write(parent.join("ajustes.txt"), contenido.as_bytes())?;
+        establecer_idioma(self.idioma);
         Ok(())
     }
 
@@ -124,14 +138,6 @@ impl Ajustes {
 
     pub fn usar_crt(&self) -> bool {
         self.calidad_grafica != 0
-    }
-
-    pub fn tamano_fondo(&self) -> (u32, u32) {
-        match self.calidad_grafica() {
-            CalidadGrafica::Baja => (200, 150),
-            CalidadGrafica::Media => (400, 300),
-            CalidadGrafica::Alta => (800, 600),
-        }
     }
 
     pub fn escala_dibujo_fondo(&self) -> f32 {
@@ -194,6 +200,10 @@ impl Ajustes {
                 self.escala_ui = (self.escala_ui as isize + direccion)
                     .rem_euclid(ESCALAS_UI.len() as isize) as usize
             }
+            5 => {
+                self.idioma = self.idioma.siguiente();
+                establecer_idioma(self.idioma);
+            }
             _ => {}
         }
         antes != self.valor_seleccionado()
@@ -206,6 +216,7 @@ impl Ajustes {
             2 => self.volumen_musica,
             3 => self.calidad_grafica,
             4 => self.escala_ui,
+            5 => self.idioma.id(),
             _ => 0,
         }
     }
@@ -220,6 +231,10 @@ impl Ajustes {
             2 => format!("{}%", (self.volumen_musica() * 100.0).round() as u32),
             3 => CALIDADES[self.calidad_grafica].to_string(),
             4 => format!("{}%", (self.escala_ui() * 100.0).round() as u32),
+            5 => match self.idioma {
+                Idioma::Espanol => "ESPAÑOL".to_string(),
+                Idioma::Ingles => "ENGLISH".to_string(),
+            },
             _ => "VOLVER".to_string(),
         }
     }
@@ -286,6 +301,7 @@ impl Ajustes {
             "VOLUMEN MUSICA",
             "GRÁFICOS",
             "TAMAÑO UI",
+            "IDIOMA",
             "VOLVER",
         ];
         for (opcion, etiqueta) in etiquetas.iter().enumerate() {
@@ -406,6 +422,16 @@ mod pruebas {
         assert!(ajustes.ajustar(1));
         assert_eq!(ajustes.bandas_fondo(), 64);
         assert_eq!(ajustes.particulas_fondo(), 36);
+    }
+
+    #[test]
+    fn idioma_cicla_entre_espanol_e_ingles() {
+        let mut ajustes = Ajustes::default();
+        ajustes.mover_seleccion(5);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.idioma, Idioma::Ingles);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.idioma, Idioma::Espanol);
     }
 }
 

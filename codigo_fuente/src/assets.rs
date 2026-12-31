@@ -191,12 +191,13 @@ impl Recursos {
 
     /// Texto con la fuente del juego (o la integrada de ggez si no hay).
     pub fn texto(&self, contenido: impl Into<String>, tamano: f32) -> Text {
+            let contenido = crate::localizacion::traducir(&contenido.into());
         let escala = PxScale::from(tamano);
         let Some(nombre) = self.fuente else {
-            return Text::new(TextFragment::new(contenido).scale(escala));
+                return Text::new(TextFragment::new(contenido).scale(escala));
         };
         let mut texto = Text::default();
-        for (es_trama, tramo) in separar_tramas(&contenido.into()) {
+            for (es_trama, tramo) in separar_tramas(&contenido) {
             let fragmento = TextFragment::new(tramo).scale(escala);
             texto.add(if es_trama {
                 fragmento

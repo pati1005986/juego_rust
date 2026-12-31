@@ -591,7 +591,7 @@ impl Juego {
         nivel_inicial: Option<u32>,
         semilla: Option<u64>,
     ) -> GameResult<Self> {
-        let ajustes = Ajustes::cargar(ctx);
+        let ajustes = Ajustes::cargar();
         ctx.gfx.set_mode(ajustes.modo_ventana(false))?;
         let imagen_escena = graphics::Image::new_canvas_image(
             ctx,
@@ -1393,7 +1393,7 @@ impl Juego {
         self.recursos.volumen_musica = self.ajustes.volumen_musica();
         self.recursos.actualizar_volumen_musica();
         self.aplicar_calidad();
-        self.ajustes.guardar(ctx)?;
+        self.ajustes.guardar()?;
         Ok(true)
     }
 
@@ -1761,6 +1761,7 @@ impl Juego {
         else {
             return Ok(());
         };
+        let frase = crate::localizacion::traducir(frase);
         let edad = (self.reloj_ms - inicio_ms).max(0.0) as f32 / 1000.0;
         let duracion = if nivel == 20 { 2.5 } else { 3.0 };
         let mut fondo = MeshBuilder::new();

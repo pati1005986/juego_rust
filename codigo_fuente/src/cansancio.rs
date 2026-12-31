@@ -384,6 +384,7 @@ mod canvas {
 
         /// Rótulo de cómic en píxeles, centrado en (cx, cy) de la pantalla.
         pub fn rotulo(&mut self, texto: &str, cx: i32, cy: i32, tam: i32) {
+            let texto = crate::localizacion::traducir(texto);
             let letras = texto.chars().count() as i32;
             let ancho = letras * 6 * tam - tam;
             let alto = tam * 8 / 5; // letras estiradas en vertical
