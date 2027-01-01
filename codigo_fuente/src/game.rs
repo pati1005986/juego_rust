@@ -1882,16 +1882,29 @@ impl Juego {
         }
     }
 
-    fn dibujar_hud(&self, lienzo: &mut Canvas) {
+    fn dibujar_hud(&self, ctx: &Context, lienzo: &mut Canvas) -> GameResult {
         let opacidad = self.opacidad_hud();
         if opacidad <= 0.0 {
-            return;
+            return Ok(());
         }
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let r = &self.recursos;
         let blanco = Color::from_rgb(255, 245, 255);
         let sombra = Color::new(0.0, 0.0, 0.0, 0.6 * opacidad);
         let escala_ui = self.ajustes.escala_ui();
+        let mut paneles = MeshBuilder::new();
+        for panel in [
+            graphics::Rect::new(24.0, 16.0, 330.0, 76.0),
+            graphics::Rect::new(446.0, 16.0, 330.0, 76.0),
+        ] {
+            crate::ajustes::agregar_panel_pixel(
+                &mut paneles,
+                panel,
+                Color::new(0.08, 0.04, 0.14, 0.88 * opacidad),
+                Color::new(0.72, 0.39, 0.9, 0.92 * opacidad),
+            )?;
+        }
+        lienzo.draw(&Mesh::from_data(ctx, paneles.build()), DrawParam::new());
         // ggez mezcla el texto como alfa premultiplicada: para atenuarlo hay
         // que bajar también el RGB, no solo la opacidad.
         let atenuado = |c: Color| {
@@ -1904,19 +1917,41 @@ impl Juego {
         };
         let texto_con_sombra =
             |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
-                let texto = r.texto(contenido, tamano * escala_ui);
+                let derecha = pos.x > ANCHO as f32 / 2.0;
+                let ancho = 300.0;
+                let alineacion = TextLayout {
+                    h_align: if derecha {
+                        graphics::TextAlign::End
+                    } else {
+                        graphics::TextAlign::Begin
+                    },
+                    v_align: graphics::TextAlign::Begin,
+                };
+                let texto = crate::interfaz::texto_ajustado(
+                    ctx,
+                    r,
+                    contenido,
+                    tamano * escala_ui,
+                    ancho,
+                    36.0,
+                    alineacion,
+                )?;
+                let origen = Vec2::new(
+                    if derecha {
+                        ANCHO as f32 - 40.0
+                    } else {
+                        40.0
+                    },
+                    pos.y,
+                );
                 lienzo.draw(
                     &texto,
                     DrawParam::new()
-                        .dest(pos + Vec2::new(2.0, 2.0))
+                        .dest(origen + Vec2::new(2.0, 2.0))
                         .color(sombra),
                 );
-                lienzo.draw(
-                    &texto,
-                    DrawParam::new()
-                        .dest(pos)
-                        .color(atenuado(color)),
-                );
+                lienzo.draw(&texto, DrawParam::new().dest(origen).color(atenuado(color)));
+                Ok::<(), ggez::GameError>(())
             };
 
         let titulo_nivel = if self.modo_infinito {
@@ -1924,7 +1959,7 @@ impl Juego {
         } else {
             format!("Nivel {}", self.nivel)
         };
-        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(40.0, 24.0), blanco);
+        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(40.0, 24.0), blanco)?;
         if self.modo_infinito && self.estado != EstadoJuego::GameOver {
             texto_con_sombra(
                 lienzo,
@@ -1932,7 +1967,7 @@ impl Juego {
                 22.0,
                 Vec2::new(40.0, 54.0),
                 Color::from_rgb(255, 220, 120),
-            );
+            )?;
         }
 
         let dash_listo = self.jugador.dashes_disponibles > 0 && self.jugador.dash_enfriamiento <= 0;
@@ -1947,7 +1982,7 @@ impl Juego {
             22.0,
             Vec2::new(ANCHO as f32 - 150.0, 26.0),
             color_dash,
-        );
+        )?;
 
         let combo_visible = if self.reloj_ms <= self.combo.expira_ms {
             self.combo.actual
@@ -1962,13 +1997,20 @@ impl Juego {
                 24.0 * latido,
                 Vec2::new(ANCHO as f32 - 150.0, 54.0),
                 Color::from_rgb(255, 150, 230),
-            );
+            )?;
         }
 
         if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
             let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
-            let mut texto = r.texto(format!("NIVEL {}", self.nivel), 48.0 * escala_ui);
-            texto.set_layout(TextLayout::center());
+            let texto = crate::interfaz::texto_ajustado(
+                ctx,
+                r,
+                format!("NIVEL {}", self.nivel),
+                48.0 * escala_ui,
+                ANCHO as f32 - 80.0,
+                64.0,
+                TextLayout::center(),
+            )?;
             lienzo.draw(
                 &texto,
                 DrawParam::new()
@@ -1976,11 +2018,15 @@ impl Juego {
                     .color(con_alfa(blanco, alfa)),
             );
             if self.resumen_combo > 0 && self.nivel > 1 {
-                let mut resumen = r.texto(
+                let resumen = crate::interfaz::texto_ajustado(
+                    ctx,
+                    r,
                     format!("Mejor combo del nivel anterior: x{}", self.resumen_combo),
                     20.0 * escala_ui,
-                );
-                resumen.set_layout(TextLayout::center());
+                    ANCHO as f32 - 80.0,
+                    40.0,
+                    TextLayout::center(),
+                )?;
                 lienzo.draw(
                     &resumen,
                     DrawParam::new()
@@ -1989,32 +2035,51 @@ impl Juego {
                 );
             }
         }
+        Ok(())
     }
 
     fn texto_centrado(
         &self,
+        ctx: &Context,
         lienzo: &mut Canvas,
         contenido: impl Into<String>,
         tamano: f32,
         y: f32,
         color: Color,
-    ) {
-        let mut texto = self
-            .recursos
-            .texto(contenido, tamano * self.ajustes.escala_ui());
-        texto.set_layout(TextLayout::center());
+    ) -> GameResult {
+        let ancho = ANCHO as f32 - 80.0;
+        let alto = 72.0;
+        let texto = crate::interfaz::texto_ajustado(
+            ctx,
+            &self.recursos,
+            contenido,
+            tamano * self.ajustes.escala_ui(),
+            ancho,
+            alto,
+            TextLayout::center(),
+        )?;
+        let origen = Vec2::new(ANCHO as f32 / 2.0, y);
+        for desplazamiento in [
+            Vec2::new(-2.0, 0.0),
+            Vec2::new(2.0, 0.0),
+            Vec2::new(0.0, -2.0),
+            Vec2::new(0.0, 2.0),
+        ] {
+            lienzo.draw(
+                &texto,
+                DrawParam::new()
+                    .dest(origen + desplazamiento)
+                    .color(Color::from_rgb(35, 18, 48)),
+            );
+        }
         lienzo.draw(
             &texto,
             DrawParam::new()
-                .dest(Vec2::new(ANCHO as f32 / 2.0 + 2.0, y + 2.0))
-                .color(Color::new(0.0, 0.0, 0.0, 0.6)),
+                .dest(origen + Vec2::new(2.0, 2.0))
+                .color(Color::new(0.0, 0.0, 0.0, 0.7)),
         );
-        lienzo.draw(
-            &texto,
-            DrawParam::new()
-                .dest(Vec2::new(ANCHO as f32 / 2.0, y))
-                .color(color),
-        );
+        lienzo.draw(&texto, DrawParam::new().dest(origen).color(color));
+        Ok(())
     }
 
     fn velo(&self, ctx: &mut Context, lienzo: &mut Canvas, alfa: f32) -> GameResult {
@@ -2075,12 +2140,25 @@ impl Juego {
             } else {
                 Color::new(1.0, 1.0, 1.0, 0.4)
             };
-            self.texto_centrado(
-                lienzo,
+            let ancho_texto = 360.0 * escala - 32.0 * escala;
+            let alto_texto = 42.0 * escala - 8.0 * escala;
+            let texto = crate::interfaz::texto_ajustado(
+                ctx,
+                &self.recursos,
                 etiqueta.clone(),
-                22.0,
-                y0 + i as f32 * 48.0 * escala,
-                color,
+                22.0 * escala,
+                ancho_texto,
+                alto_texto,
+                TextLayout::center(),
+            )?;
+            lienzo.draw(
+                &texto,
+                DrawParam::new()
+                    .dest(Vec2::new(
+                        ANCHO as f32 / 2.0,
+                        y0 + i as f32 * 48.0 * escala,
+                    ))
+                    .color(color),
             );
         }
         Ok(())
@@ -2102,33 +2180,37 @@ impl Juego {
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
 
         self.texto_centrado(
+            ctx,
             lienzo,
             "ADVERTENCIA DE FOTOSENSIBILIDAD",
             28.0,
             170.0,
             Color::from_rgb(255, 225, 150),
-        );
+        )?;
         self.texto_centrado(
+            ctx,
             lienzo,
             "Este juego contiene destellos y patrones visuales.",
             20.0,
             250.0,
             Color::WHITE,
-        );
+        )?;
         self.texto_centrado(
+            ctx,
             lienzo,
             "Pueden afectar a personas con epilepsia fotosensible.",
             20.0,
             282.0,
             Color::WHITE,
-        );
+        )?;
         self.texto_centrado(
+            ctx,
             lienzo,
             "Pulsa ENTER para continuar  ·  ESC para salir",
             18.0,
             375.0,
             Color::from_rgb(190, 185, 200),
-        );
+        )?;
         Ok(())
     }
 
@@ -2161,12 +2243,13 @@ impl Juego {
         )?;
         interfaz.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
         self.texto_centrado(
+            ctx,
             interfaz,
             "MR. PATI",
             64.0,
             80.0 + flotacion,
             Color::from_rgb(255, 230, 255),
-        );
+        )?;
 
         let opciones: Vec<(String, bool)> = self
             .opciones_menu()
@@ -2190,20 +2273,22 @@ impl Juego {
 
         if self.progreso.mejor_puntaje_infinito > 0 {
             self.texto_centrado(
+                ctx,
                 interfaz,
                 format!("Récord infinito: {}", self.progreso.mejor_puntaje_infinito),
                 18.0,
                 514.0,
                 Color::from_rgb(255, 220, 120),
-            );
+            )?;
         }
         self.texto_centrado(
+            ctx,
             interfaz,
             "A/D o flechas: mover · ESPACIO: saltar (doble salto) · SHIFT: dash · S: agacharse",
             20.0,
-            556.0,
+            550.0,
             Color::new(1.0, 1.0, 1.0, 0.9),
-        );
+        )?;
         Ok(())
     }
 
@@ -2292,7 +2377,8 @@ impl EventHandler<GameError> for Juego {
         // filtrado: a 320x240 las letras pequeñas no se leen.
         let mut interfaz = Canvas::from_frame(ctx, None);
         interfaz.set_screen_coordinates(coordenadas_logicas);
-        self.dibujar_hud(&mut interfaz);
+        interfaz.set_sampler(graphics::Sampler::nearest_clamp());
+        self.dibujar_hud(ctx, &mut interfaz)?;
 
         match self.estado {
             EstadoJuego::AdvertenciaFotosensibilidad => {
@@ -2320,7 +2406,7 @@ impl EventHandler<GameError> for Juego {
             EstadoJuego::Pausa => {
                 self.dibujar_partida(ctx, &mut escena)?;
                 self.velo(ctx, &mut escena, 0.6)?;
-                self.texto_centrado(&mut interfaz, "PAUSA", 56.0, 150.0, Color::WHITE);
+                self.texto_centrado(ctx, &mut interfaz, "PAUSA", 56.0, 150.0, Color::WHITE)?;
                 let opciones: Vec<(String, bool)> =
                     ["Continuar", "Ajustes", "Menú principal", "Salir"]
                         .iter()
@@ -2362,14 +2448,16 @@ impl EventHandler<GameError> for Juego {
                         },
                     )?;
                     self.texto_centrado(
+                        ctx,
                         &mut interfaz,
                         "GAME OVER",
                         64.0,
                         200.0,
                         Color::from_rgb(255, 90, 110),
-                    );
+                    )?;
                     if self.modo_infinito {
                         self.texto_centrado(
+                            ctx,
                             &mut interfaz,
                             format!(
                                 "Puntaje {}   ·   Récord {}",
@@ -2378,24 +2466,26 @@ impl EventHandler<GameError> for Juego {
                             24.0,
                             262.0,
                             Color::from_rgb(255, 220, 120),
-                        );
+                        )?;
                     }
                     let pulso =
                         0.7 + 0.3 * (self.eventos.tiempo_game_over(self.reloj_ms) * 4.0).sin();
                     self.texto_centrado(
+                        ctx,
                         &mut interfaz,
                         "ENTER / ESPACIO / R: reintentar desde el nivel 1",
                         22.0,
                         340.0,
                         con_alfa(Color::WHITE, pulso),
-                    );
+                    )?;
                     self.texto_centrado(
+                        ctx,
                         &mut interfaz,
                         "ESC: menú principal",
                         18.0,
                         376.0,
                         Color::new(1.0, 1.0, 1.0, 0.7),
-                    );
+                    )?;
                 }
             }
             EstadoJuego::Victoria => {

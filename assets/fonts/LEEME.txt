@@ -1,1 +1,2 @@
-﻿Coloca aquí principal.ttf para usar una fuente propia. Si no existe, se usa la fuente integrada de ggez.
+﻿principal.ttf contiene Pixelify Sans, una fuente pixel-art bajo SIL Open Font License 1.1.
+La licencia completa está en OFL.txt.

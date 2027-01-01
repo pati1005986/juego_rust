@@ -18,6 +18,7 @@ mod final_juego;
 mod fondo;
 mod game;
 mod intro;
+mod interfaz;
 mod localizacion;
 mod physics;
 mod player;

@@ -287,6 +287,7 @@ impl Ajustes {
         lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
 
         dibujar_texto(
+            ctx,
             lienzo,
             recursos,
             "AJUSTES",
@@ -294,7 +295,9 @@ impl Ajustes {
             34.0 * escala,
             Color::from_rgb(255, 225, 130),
             TextAlign::Middle,
-        );
+            520.0 * escala,
+            48.0 * escala,
+        )?;
         let etiquetas = [
             "RESOLUCIÓN",
             "VOLUMEN INTERFAZ",
@@ -313,6 +316,7 @@ impl Ajustes {
                 Color::from_rgb(201, 188, 215)
             };
             dibujar_texto(
+                ctx,
                 lienzo,
                 recursos,
                 etiqueta,
@@ -320,8 +324,11 @@ impl Ajustes {
                 17.0 * escala,
                 color,
                 TextAlign::Begin,
-            );
+                280.0 * escala,
+                32.0 * escala,
+            )?;
             dibujar_texto(
+                ctx,
                 lienzo,
                 recursos,
                 &self.etiqueta_valor(opcion),
@@ -333,9 +340,12 @@ impl Ajustes {
                     Color::from_rgb(156, 239, 211)
                 },
                 TextAlign::End,
-            );
+                180.0 * escala,
+                32.0 * escala,
+            )?;
         }
         dibujar_texto(
+            ctx,
             lienzo,
             recursos,
             "FLECHAS: NAVEGAR / CAMBIAR     ENTER: CAMBIAR     ESC: VOLVER",
@@ -343,7 +353,9 @@ impl Ajustes {
             18.0 * escala,
             Color::from_rgb(174, 158, 191),
             TextAlign::Middle,
-        );
+            620.0 * escala,
+            36.0 * escala,
+        )?;
         Ok(())
     }
 }
@@ -436,6 +448,7 @@ mod pruebas {
 }
 
 fn dibujar_texto(
+    ctx: &Context,
     lienzo: &mut Canvas,
     recursos: &crate::assets::Recursos,
     contenido: &str,
@@ -443,17 +456,40 @@ fn dibujar_texto(
     tamano: f32,
     color: Color,
     alineacion: TextAlign,
-) {
-    let mut texto = recursos.texto(contenido, tamano);
-    texto.set_layout(TextLayout {
-        h_align: alineacion,
-        v_align: TextAlign::Middle,
-    });
+    ancho_maximo: f32,
+    alto_maximo: f32,
+) -> GameResult {
+    let texto = crate::interfaz::texto_ajustado(
+        ctx,
+        recursos,
+        contenido,
+        tamano,
+        ancho_maximo,
+        alto_maximo,
+        TextLayout {
+            h_align: alineacion,
+            v_align: TextAlign::Middle,
+        },
+    )?;
+    for desplazamiento in [
+        Vec2::new(-2.0, 0.0),
+        Vec2::new(2.0, 0.0),
+        Vec2::new(0.0, -2.0),
+        Vec2::new(0.0, 2.0),
+    ] {
+        lienzo.draw(
+            &texto,
+            DrawParam::new()
+                .dest(posicion + desplazamiento)
+                .color(Color::from_rgb(35, 18, 48)),
+        );
+    }
     let sombra = DrawParam::new()
         .dest(posicion + Vec2::new(2.0, 2.0))
         .color(Color::from_rgba(0, 0, 0, 220));
     lienzo.draw(&texto, sombra);
     lienzo.draw(&texto, DrawParam::new().dest(posicion).color(color));
+    Ok(())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalidadGrafica {
