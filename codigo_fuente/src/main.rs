@@ -12,8 +12,10 @@ mod assets;
 mod ajustes;
 #[allow(dead_code)]
 mod caleidoscopio;
+mod cache_fondo;
 mod cansancio;
 mod enemy;
+mod estilo_ui;
 mod eventos;
 mod final_juego;
 mod fondo;

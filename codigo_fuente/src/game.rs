@@ -11,8 +11,10 @@
 use crate::ajustes::{Ajustes, CalidadGrafica};
 use crate::assets::{EfectoAnimacion, Progreso, Recursos};
 use crate::assets::gui_sounds::EfectoGui;
+use crate::cache_fondo::{CacheFondo, Clave};
 use crate::caleidoscopio::AnimacionCaleidoscopio;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
+use crate::estilo_ui::EstiloUi;
 use crate::eventos::EventosVisuales;
 use crate::fondo::{self, ParticulaAbstracta};
 use crate::physics::{color_desde_hue, con_alfa, Plataforma, Rectangulo};
@@ -26,6 +28,7 @@ use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::{Context, GameError, GameResult};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use std::cell::RefCell;
 use crevice::std140::{AsStd140, Vec4 as Vec4Gpu};
 
 // ---------------------------------------------------------------------------
@@ -63,6 +66,8 @@ const NIVEL_VISUAL_INFINITO: u32 = 1;
 const Y_MINIMA: i32 = 70;
 const Y_MAXIMA: i32 = ALTO - 50;
 const DURACION_COMBO_MS: f64 = 2000.0;
+/// Combo con el que la interfaz del modo infinito llega a su máximo brillo.
+const COMBO_ENERGIA_MAXIMA: f32 = 8.0;
 const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
 const DURACION_CARTEL_NIVEL: i32 = 110;
 const GRACIA_ENEMIGOS_S: f32 = 1.5;
@@ -571,7 +576,7 @@ const OPCIONES_PAUSA: [OpcionPausa; 4] = [
     OpcionPausa::Salir,
 ];
 
-#[derive(Debug, Clone)]
+/// Lo que queda en pantalla del nivel que se abandona mientras se desliza.
 struct EscenaAnterior {
     posicion_jugador: Vec2,
     color_jugador: Color,
@@ -610,6 +615,10 @@ pub struct Juego {
     resumen_combo: u32,
     hue_fondo: f32,
     particulas_fondo: Vec<ParticulaAbstracta>,
+    /// Con `RefCell` porque se rellena al dibujar, con `&self`.
+    cache_fondo: RefCell<CacheFondo>,
+    /// El del nivel que se abandona, durante la transición.
+    cache_fondo_saliente: RefCell<CacheFondo>,
 
     // --- Tiempo y efectos ---
     reloj_ms: f64,
@@ -754,6 +763,8 @@ impl Juego {
             resumen_combo: 0,
             hue_fondo: nivel.hue_fondo,
             particulas_fondo,
+            cache_fondo: RefCell::default(),
+            cache_fondo_saliente: RefCell::default(),
             reloj_ms: 0.0,
             intensidad_shake: 0.0,
             alerta_enemigos: 0.0,
@@ -1312,6 +1323,18 @@ impl Juego {
                     semilla,
                 },
             );
+            // El fondo viejo ya está generado: se aprovecha mientras sale.
+            self.cache_fondo_saliente = RefCell::new(self.cache_fondo.take());
+            let nivel_visual = self.nivel_estetico();
+            let clave = self.clave_fondo(
+                (self.reloj_ms / 1000.0) as f32,
+                self.hue_fondo,
+                saturacion_nivel(nivel_visual),
+                nivel_visual,
+            );
+            self.cache_fondo
+                .get_mut()
+                .preparar(clave, &self.particulas_fondo);
             self.transicion_nivel = Some(TransicionNivel {
                 tiempo: 0.0,
                 duracion: crate::transicion::duracion(self.modo_infinito),
@@ -1532,25 +1555,57 @@ impl Juego {
     // Render
     // ------------------------------------------------------------------
 
-    fn dibujar_fondo(
+    fn clave_fondo(&self, tiempo: f32, hue: f32, gris: f32, nivel: u32) -> Clave {
+        Clave {
+            cuadro: fondo::cuadro(tiempo),
+            hue,
+            gris,
+            nivel,
+            infinito: self.modo_infinito,
+            bandas: self.ajustes.bandas_fondo(),
+            cantidad_particulas: self.ajustes.particulas_fondo(),
+        }
+    }
+
+    fn malla_fondo(
         &self,
-        malla: &mut MeshBuilder,
+        ctx: &Context,
+        cache: &RefCell<CacheFondo>,
         tiempo: f32,
         hue: f32,
         gris: f32,
         nivel: u32,
+    ) -> GameResult<Mesh> {
+        let clave = self.clave_fondo(tiempo, hue, gris, nivel);
+        cache
+            .borrow_mut()
+            .malla(ctx, clave, &self.particulas_fondo)
+    }
+
+    /// Fondo desplazado `x` píxeles y recortado a su propia pantalla, para que
+    /// sus formas no invadan la escena vecina. Va directo al lienzo de la
+    /// transición, que ya tiene la resolución pixelada del fondo.
+    fn dibujar_fondo_deslizado(
+        &self,
+        lienzo: &mut Canvas,
+        malla: &Mesh,
+        x: f32,
     ) -> GameResult {
-        fondo::dibujar(
-            malla,
-            tiempo,
-            hue,
-            gris,
-            nivel,
-            self.modo_infinito,
-            self.ajustes.bandas_fondo(),
-            self.ajustes.particulas_fondo(),
-            &self.particulas_fondo,
-        )
+        let escala = self.ajustes.escala_dibujo_fondo();
+        let izquierda = x.max(0.0);
+        let derecha = (x + ANCHO as f32).min(ANCHO as f32);
+        if derecha <= izquierda {
+            return Ok(());
+        }
+        lienzo.set_scissor_rect(graphics::Rect::new(
+            izquierda * escala,
+            0.0,
+            (derecha - izquierda) * escala,
+            ALTO as f32 * escala,
+        ))?;
+        lienzo.draw(malla, DrawParam::new().dest(Vec2::new(x, 0.0)));
+        lienzo.set_default_scissor_rect();
+        Ok(())
     }
 
     fn dibujar_fondo_pixel(
@@ -1563,8 +1618,7 @@ impl Juego {
         nivel: u32,
         desplazamiento: Vec2,
     ) -> GameResult {
-        let mut fondo = MeshBuilder::new();
-        self.dibujar_fondo(&mut fondo, tiempo, hue, gris, nivel)?;
+        let malla = self.malla_fondo(ctx, &self.cache_fondo, tiempo, hue, gris, nivel)?;
         let (imagen, ancho, alto) = match self.ajustes.calidad_grafica() {
             CalidadGrafica::Baja => (&self.imagen_fondo_pixel_baja, 200, 150),
             CalidadGrafica::Media => (&self.imagen_fondo_pixel, 400, 300),
@@ -1580,7 +1634,7 @@ impl Juego {
         ));
         fondo_pixel.set_sampler(graphics::Sampler::nearest_clamp());
         fondo_pixel.draw(
-            &Mesh::from_data(ctx, fondo.build()),
+            &malla,
             DrawParam::new()
                 .dest(desplazamiento * 0.2)
                 .scale(Vec2::splat(self.ajustes.escala_dibujo_fondo())),
@@ -1608,8 +1662,6 @@ impl Juego {
         nivel_visual: u32,
         tiempo: f32,
         desplazamiento: Vec2,
-        desplazamiento_jugador: Vec2,
-        dibujar_jugador: bool,
     ) -> GameResult {
         let gris = saturacion_nivel(nivel_visual);
         self.dibujar_fondo_pixel(
@@ -1621,7 +1673,30 @@ impl Juego {
             nivel_visual,
             desplazamiento,
         )?;
+        self.dibujar_mundo(
+            ctx,
+            lienzo,
+            plataformas,
+            entidades,
+            tiempo,
+            desplazamiento,
+            gris,
+            Some(jugador),
+        )
+    }
 
+    /// Plataformas, entidades y, si se pasa, el jugador.
+    fn dibujar_mundo(
+        &self,
+        ctx: &mut Context,
+        lienzo: &mut Canvas,
+        plataformas: &[Plataforma],
+        entidades: &[Entidad],
+        tiempo: f32,
+        desplazamiento: Vec2,
+        gris: f32,
+        jugador: Option<&Jugador>,
+    ) -> GameResult {
         let mut mundo = MeshBuilder::new();
         for plataforma in plataformas {
             plataforma.dibujar(&mut mundo, tiempo, gris)?;
@@ -1629,7 +1704,7 @@ impl Juego {
         for entidad in entidades {
             entidad.dibujar_en_lote(&mut mundo, tiempo, gris)?;
         }
-        if dibujar_jugador {
+        if let Some(jugador) = jugador {
             jugador.dibujar_efectos(&mut mundo, gris)?;
         }
         lienzo.draw(
@@ -1640,9 +1715,10 @@ impl Juego {
         for entidad in entidades {
             entidad.dibujar_cuerpo(ctx, lienzo, desplazamiento, gris)?;
         }
-        if dibujar_jugador && (self.estado != EstadoJuego::GameOver || jugador.rect.arriba() < ALTO)
-        {
-            jugador.dibujar(ctx, lienzo, desplazamiento + desplazamiento_jugador, gris)?;
+        if let Some(jugador) = jugador {
+            if self.estado != EstadoJuego::GameOver || jugador.rect.arriba() < ALTO {
+                jugador.dibujar(ctx, lienzo, desplazamiento, gris)?;
+            }
         }
         Ok(())
     }
@@ -1661,19 +1737,16 @@ impl Juego {
             Vec2::ZERO
         };
 
-        let estado_transicion = self.transicion_nivel.as_ref().map(|t| {
-            (
-                t.tiempo,
-                t.duracion,
-                t.escena_anterior.clone(),
-            )
-        });
-        let mut transicion_completa = self
-            .transicion_nivel
-            .as_mut()
-            .and_then(|t| t.transicion.take());
-        if let Some((tiempo_transicion, duracion_transicion, escena)) = estado_transicion {
+        // Se saca de `self` mientras se dibuja, para no clonar la escena.
+        let mut transicion_nivel = self.transicion_nivel.take();
+        if let Some(transicion_nivel) = &mut transicion_nivel {
+            let tiempo_transicion = transicion_nivel.tiempo;
+            let duracion_transicion = transicion_nivel.duracion;
+            let escena = &transicion_nivel.escena_anterior;
             let avance = crate::transicion::progreso(tiempo_transicion, duracion_transicion);
+            // Borde entre las dos escenas, pegado a la rejilla de 4 píxeles.
+            let inicio_nuevo =
+                (ANCHO as f32 * (1.0 - avance) / 4.0).round().clamp(0.0, ANCHO as f32 / 4.0) * 4.0;
             let imagen_transicion = match self.ajustes.calidad_grafica() {
                 CalidadGrafica::Baja => &self.imagen_transicion_pixel_baja,
                 CalidadGrafica::Media => &self.imagen_transicion_pixel,
@@ -1688,32 +1761,44 @@ impl Juego {
                 ALTO as f32,
             ));
             transicion_pixel.set_sampler(graphics::Sampler::nearest_clamp());
-            self.dibujar_escena(
-                ctx,
-                &mut transicion_pixel,
-                &escena.plataformas,
-                &escena.entidades,
-                &self.jugador,
-                escena.hue_fondo,
-                escena.nivel_visual,
-                tiempo,
-                Vec2::new(-ANCHO as f32 * avance, 0.0) + sacudida,
-                Vec2::ZERO,
-                false,
-            )?;
-            self.dibujar_escena(
-                ctx,
-                &mut transicion_pixel,
-                &self.plataformas,
-                &self.entidades,
-                &self.jugador,
-                self.hue_fondo,
-                nivel_visual,
-                tiempo,
-                Vec2::new(ANCHO as f32 * (1.0 - avance), 0.0) + sacudida,
-                Vec2::ZERO,
-                false,
-            )?;
+            // La escena vieja sale por la izquierda empujada por la nueva. Cada
+            // fondo va antes que su mundo: el nuevo tapa lo que asome del viejo.
+            for (cache, hue, nivel, plataformas, entidades, x) in [
+                (
+                    &self.cache_fondo_saliente,
+                    escena.hue_fondo,
+                    escena.nivel_visual,
+                    &escena.plataformas,
+                    &escena.entidades,
+                    inicio_nuevo - ANCHO as f32,
+                ),
+                (
+                    &self.cache_fondo,
+                    self.hue_fondo,
+                    nivel_visual,
+                    &self.plataformas,
+                    &self.entidades,
+                    inicio_nuevo,
+                ),
+            ] {
+                // Al empezar, la escena nueva todavía está fuera de la pantalla.
+                if x >= ANCHO as f32 {
+                    continue;
+                }
+                let gris = saturacion_nivel(nivel);
+                let malla = self.malla_fondo(ctx, cache, tiempo, hue, gris, nivel)?;
+                self.dibujar_fondo_deslizado(&mut transicion_pixel, &malla, x)?;
+                self.dibujar_mundo(
+                    ctx,
+                    &mut transicion_pixel,
+                    plataformas,
+                    entidades,
+                    tiempo,
+                    Vec2::new(x, 0.0) + sacudida,
+                    gris,
+                    None,
+                )?;
+            }
             let destino = Vec2::new(
                 self.jugador.rect.centro_x() as f32,
                 self.jugador.rect.centro_y() as f32,
@@ -1726,7 +1811,6 @@ impl Juego {
             ) + sacudida;
             let mut dither = MeshBuilder::new();
             const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-            let inicio_nuevo = ANCHO as f32 * (1.0 - avance);
             for y in (0..ALTO).step_by(4) {
                 for x in (0..ANCHO).step_by(4) {
                     let umbral = (BAYER[((y / 4 & 3) * 4 + (x / 4 & 3)) as usize] as f32 + 0.5) / 16.0;
@@ -1743,9 +1827,10 @@ impl Juego {
                 &Mesh::from_data(ctx, dither.build()),
                 DrawParam::default(),
             );
-            if let Some(transicion) = &mut transicion_completa {
+            if let Some(transicion) = &mut transicion_nivel.transicion {
                 transicion.dibujar(ctx, &mut transicion_pixel)?;
             }
+            let escena = &transicion_nivel.escena_anterior;
             let mut jugador_transicion = self.jugador.clone();
             jugador_transicion
                 .rect
@@ -1767,9 +1852,6 @@ impl Juego {
                     .scale(Vec2::splat(self.ajustes.escala_presentacion_transicion())),
             );
             lienzo.set_default_sampler();
-            if let Some(t) = self.transicion_nivel.as_mut() {
-                t.transicion = transicion_completa;
-            }
         } else {
             self.dibujar_escena(
                 ctx,
@@ -1781,10 +1863,9 @@ impl Juego {
                 nivel_visual,
                 tiempo,
                 sacudida,
-                Vec2::ZERO,
-                true,
             )?;
         }
+        self.transicion_nivel = transicion_nivel;
 
         let mut capas = MeshBuilder::new();
         let pantalla = graphics::Rect::new(0.0, 0.0, ANCHO as f32, ALTO as f32);
@@ -1943,8 +2024,17 @@ impl Juego {
         Ok(())
     }
 
-    /// Opacidad del HUD, que se dibuja por encima del filtro CRT: se atenúa
-    /// bajo los menús y desaparece cuando una escena cubre la pantalla.
+    /// Estilo de toda la interfaz: depende del tramo y reacciona a los enemigos
+    /// alerta (historia) o al combo en curso (infinito).
+    fn estilo_interfaz(&self) -> EstiloUi {
+        let energia = if self.modo_infinito {
+            self.combo.actual as f32 / COMBO_ENERGIA_MAXIMA
+        } else {
+            self.alerta_enemigos
+        };
+        EstiloUi::nuevo(self.nivel, self.modo_infinito, self.matiz_interfaz(), energia)
+    }
+
     fn matiz_interfaz(&self) -> f32 {
         let jugador_x = self.jugador.rect.centro_x();
         self.plataformas
@@ -1954,6 +2044,8 @@ impl Juego {
             .unwrap_or(self.hue_fondo)
     }
 
+    /// Opacidad del HUD, que se dibuja por encima del filtro CRT: se atenúa
+    /// bajo los menús y desaparece cuando una escena cubre la pantalla.
     fn opacidad_hud(&self) -> f32 {
         match self.estado {
             EstadoJuego::Transicion => 1.0,
@@ -1996,13 +2088,13 @@ impl Juego {
         }
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let r = &self.recursos;
-        let blanco = Color::from_rgb(255, 245, 255);
-        let dorado = Color::from_rgb(255, 220, 120);
-        let menta = Color::from_rgb(140, 255, 220);
-        let rosa = Color::from_rgb(255, 150, 230);
+        let estilo = self.estilo_interfaz().con_holgura(18.0);
+        let blanco = estilo.texto();
+        let dorado = estilo.destacado();
+        let menta = estilo.listo();
+        let rosa = estilo.combo();
         let escala_ui = self.ajustes.escala_ui();
-        let hue_ui = self.matiz_interfaz();
-        let fondo_panel = Color::new(0.08, 0.04, 0.14, ui::OPACIDAD_PANEL);
+        let fondo_panel = estilo.relleno(false);
         let (margen, arriba) = (24.0, 16.0);
         let relleno = 15.0 * escala_ui;
         let mut malla = MeshBuilder::new();
@@ -2039,7 +2131,7 @@ impl Juego {
             ancho_izquierdo + 2.0 * relleno,
             medidas.len() as f32 * alto_linea + 16.0 * escala_ui,
         );
-        ui::agregar_panel_plataforma(&mut malla, panel_izquierdo, fondo_panel, hue_ui, tiempo, 0.0, false)?;
+        ui::agregar_panel_plataforma(&mut malla, panel_izquierdo, fondo_panel, &estilo, tiempo, 0.0, false)?;
         for (i, (texto, medida, x_cifras, cifras, color)) in medidas.into_iter().enumerate() {
             let centro = arriba + 8.0 * escala_ui + (i as f32 + 0.5) * alto_linea;
             let x = margen + relleno;
@@ -2066,7 +2158,7 @@ impl Juego {
             &mut malla,
             graphics::Rect::new(x, arriba, ancho_derecho, alto_derecho),
             fondo_panel,
-            hue_ui,
+            &estilo,
             tiempo,
             0.6,
             false,
@@ -2243,7 +2335,7 @@ impl Juego {
         let mut malla = MeshBuilder::new();
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let escala = self.ajustes.escala_ui();
-        let hue_ui = self.matiz_interfaz();
+        let estilo = self.estilo_interfaz();
         for (i, _) in opciones.iter().enumerate() {
             let rect = graphics::Rect::new(
                 ANCHO as f32 / 2.0 - 180.0 * escala,
@@ -2252,21 +2344,11 @@ impl Juego {
                 42.0 * escala,
             );
             let elegido = i == seleccion;
-            let pulso = if elegido {
-                0.5 + 0.5 * (tiempo * 4.0).sin()
-            } else {
-                0.0
-            };
-            let fondo = if elegido {
-                Color::new(0.55 + 0.1 * pulso, 0.18, 0.62, crate::interfaz::OPACIDAD_PANEL_ELEGIDO)
-            } else {
-                Color::new(0.16, 0.08, 0.22, crate::interfaz::OPACIDAD_PANEL)
-            };
             crate::interfaz::agregar_panel_plataforma(
                 &mut malla,
                 rect,
-                fondo,
-                hue_ui,
+                estilo.relleno(elegido),
+                &estilo,
                 tiempo,
                 i as f32 * 0.37,
                 elegido,
@@ -2275,7 +2357,7 @@ impl Juego {
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
         for (i, (etiqueta, habilitada)) in opciones.iter().enumerate() {
             let color = if *habilitada {
-                Color::WHITE
+                estilo.texto()
             } else {
                 Color::new(1.0, 1.0, 1.0, 0.4)
             };
@@ -2315,7 +2397,7 @@ impl Juego {
             &mut malla,
             panel,
             Color::from_rgb(22, 18, 30),
-            self.matiz_interfaz(),
+            &self.estilo_interfaz(),
             tiempo,
             0.0,
             true,
@@ -2381,8 +2463,8 @@ impl Juego {
         crate::interfaz::agregar_panel_plataforma(
             &mut marco,
             graphics::Rect::new(190.0, 46.0, 420.0, 124.0),
-            con_alfa(Color::from_rgb(27, 16, 43), crate::interfaz::OPACIDAD_PANEL),
-            self.matiz_interfaz(),
+            self.estilo_interfaz().relleno(false),
+            &self.estilo_interfaz(),
             tiempo,
             0.0,
             true,
@@ -2548,7 +2630,7 @@ impl EventHandler<GameError> for Juego {
                         &mut interfaz,
                         &self.recursos,
                         (self.reloj_ms / 1000.0) as f32,
-                        self.matiz_interfaz(),
+                        &self.estilo_interfaz(),
                     )?
             },
             EstadoJuego::IntroInfinito => {
@@ -2568,7 +2650,8 @@ impl EventHandler<GameError> for Juego {
             EstadoJuego::Pausa => {
                 self.dibujar_partida(ctx, &mut escena)?;
                 self.velo(ctx, &mut escena, 0.6)?;
-                self.texto_centrado(ctx, &mut interfaz, "PAUSA", 56.0, 150.0, Color::WHITE)?;
+                let color = self.estilo_interfaz().destacado();
+                self.texto_centrado(ctx, &mut interfaz, "PAUSA", 56.0, 150.0, color)?;
                 let opciones: Vec<(String, bool)> =
                     ["Continuar", "Ajustes", "Menú principal", "Salir"]
                         .iter()

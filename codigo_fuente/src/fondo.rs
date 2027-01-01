@@ -79,6 +79,16 @@ pub struct ParticulaAbstracta {
 // Punto de entrada
 // ---------------------------------------------------------------------------
 
+/// Número de cuadro de la animación: el fondo no cambia dentro de uno.
+pub fn cuadro(tiempo: f32) -> i64 {
+    (tiempo * FPS_PIXEL).floor() as i64
+}
+
+/// Un instante dentro del cuadro (su centro, a salvo de redondeos).
+pub fn tiempo_de_cuadro(cuadro: i64) -> f32 {
+    (cuadro as f32 + 0.5) / FPS_PIXEL
+}
+
 pub fn dibujar(
     malla: &mut MeshBuilder,
     tiempo: f32,
@@ -90,7 +100,7 @@ pub fn dibujar(
     cantidad_particulas: usize,
     particulas: &[ParticulaAbstracta],
 ) -> GameResult {
-    let tiempo = (tiempo * FPS_PIXEL).floor() / FPS_PIXEL;
+    let tiempo = cuadro(tiempo) as f32 / FPS_PIXEL;
     if infinito {
         dibujar_psicodelico(
             malla,

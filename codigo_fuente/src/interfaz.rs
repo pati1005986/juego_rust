@@ -1,5 +1,6 @@
 use crate::assets::Recursos;
-use crate::physics::{color_hsv, con_alfa};
+use crate::estilo_ui::{EstiloUi, PIXEL};
+use crate::physics::con_alfa;
 use ggez::glam::Vec2;
 use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, MeshBuilder, Text, TextLayout};
 use ggez::{Context, GameResult};
@@ -38,23 +39,18 @@ pub fn agregar_panel_plataforma(
     malla: &mut MeshBuilder,
     rect: graphics::Rect,
     relleno: Color,
-    hue: f32,
+    estilo: &EstiloUi,
     tiempo: f32,
     fase: f32,
     seleccionado: bool,
 ) -> GameResult {
-    let pixel = 3.0;
+    let pixel = PIXEL;
     let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
-    let oscilacion = (tiempo * 1.3 + fase).sin() * 0.01;
-    let base = color_hsv(hue + oscilacion, 0.62, 0.88);
-    let luz = color_hsv(hue, 0.45, 1.0);
-    let acento = color_hsv(hue + 0.18, 0.7, 0.9);
-    let profundo = color_hsv(hue, 0.62, 0.22);
-    let pulso = if seleccionado {
-        0.75 + 0.25 * (tiempo * 4.0 + fase).sin().abs()
-    } else {
-        0.55 + 0.15 * (tiempo * 2.0 + fase).sin().abs()
-    };
+    let base = estilo.base(tiempo, fase);
+    let luz = estilo.luz();
+    let acento = estilo.acento();
+    let profundo = estilo.profundo();
+    let pulso = estilo.pulso(tiempo, fase, seleccionado);
 
     // Contorno negro solo en el borde; el centro queda libre para que el
     // relleno pueda ser translúcido.
@@ -116,10 +112,10 @@ pub fn agregar_panel_plataforma(
     malla.rectangle(
         DrawMode::fill(),
         graphics::Rect::new(brillo_x, y + pixel, 2.0 * pixel, pixel),
-        con_alfa(color_hsv(hue + 0.18, 0.25, 1.0), 0.95),
+        con_alfa(estilo.brillo(), 0.95),
     )?;
 
-    Ok(())
+    estilo.adornar(malla, rect, tiempo, fase)
 }
 
 // ---------------------------------------------------------------------------
@@ -127,7 +123,7 @@ pub fn agregar_panel_plataforma(
 // ---------------------------------------------------------------------------
 
 /// Negro del contorno de paneles, letras e iconos.
-const CONTORNO: Color = Color::new(0.025, 0.018, 0.035, 1.0);
+pub const CONTORNO: Color = Color::new(0.025, 0.018, 0.035, 1.0);
 
 const RAYO: [&str; 9] = [
     "...XXX.", "..XXX..", ".XXX...", "XXXXXX.", "...XXX.", "..XXX..", ".XXX...", ".XX....", "X......",

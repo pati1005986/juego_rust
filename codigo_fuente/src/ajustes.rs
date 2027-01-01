@@ -1,5 +1,3 @@
-use crate::interfaz::{OPACIDAD_PANEL, OPACIDAD_PANEL_ELEGIDO};
-use crate::physics::con_alfa;
 use ggez::conf::{FullscreenType, WindowMode};
 use ggez::glam::Vec2;
 use ggez::graphics::{
@@ -276,7 +274,7 @@ impl Ajustes {
         lienzo: &mut Canvas,
         recursos: &crate::assets::Recursos,
         tiempo: f32,
-        hue_plataformas: f32,
+        estilo: &crate::estilo_ui::EstiloUi,
     ) -> GameResult {
         let escala = self.escala_ui();
         let mut fondo = MeshBuilder::new();
@@ -291,8 +289,8 @@ impl Ajustes {
         crate::interfaz::agregar_panel_plataforma(
             &mut fondo,
             escalar_rect(graphics::Rect::new(70.0, 54.0, 660.0, 492.0), escala),
-            con_alfa(Color::from_rgb(27, 16, 43), OPACIDAD_PANEL),
-            hue_plataformas,
+            estilo.relleno(false),
+            estilo,
             tiempo,
             0.0,
             false,
@@ -308,16 +306,12 @@ impl Ajustes {
                 ),
                 escala,
             );
-            let color = if opcion == self.seleccion {
-                con_alfa(Color::from_rgb(92, 40, 120), OPACIDAD_PANEL_ELEGIDO)
-            } else {
-                con_alfa(Color::from_rgb(39, 26, 56), OPACIDAD_PANEL)
-            };
+            let color = estilo.relleno(opcion == self.seleccion);
             crate::interfaz::agregar_panel_plataforma(
                 &mut fondo,
                 rect,
                 color,
-                hue_plataformas,
+                estilo,
                 tiempo,
                 opcion as f32 * 0.37,
                 opcion == self.seleccion,
@@ -332,7 +326,7 @@ impl Ajustes {
             "AJUSTES",
             escalar_punto(Vec2::new(400.0, 78.0), escala),
             34.0 * escala,
-            Color::from_rgb(255, 225, 130),
+            estilo.destacado(),
             TextAlign::Middle,
             520.0 * escala,
             48.0 * escala,
@@ -353,7 +347,7 @@ impl Ajustes {
             let color = if opcion == self.seleccion {
                 Color::WHITE
             } else {
-                Color::from_rgb(201, 188, 215)
+                crate::physics::mezclar(estilo.texto(), Color::BLACK, 0.18)
             };
             dibujar_texto(
                 ctx,
@@ -375,9 +369,9 @@ impl Ajustes {
                 escalar_punto(Vec2::new(668.0, y), escala),
                 17.0 * escala,
                 if opcion == self.seleccion {
-                    Color::from_rgb(255, 220, 120)
+                    estilo.destacado()
                 } else {
-                    Color::from_rgb(156, 239, 211)
+                    estilo.listo()
                 },
                 TextAlign::End,
                 180.0 * escala,
