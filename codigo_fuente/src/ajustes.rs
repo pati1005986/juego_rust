@@ -6,7 +6,6 @@ use ggez::graphics::{
 use ggez::{Context, GameResult};
 use crate::localizacion::{establecer_idioma, Idioma};
 
-const RUTA_AJUSTES: &str = "/ajustes.txt";
 const RESOLUCIONES: [(u32, u32); 4] = [(800, 600), (1024, 768), (1280, 720), (1920, 1080)];
 const VOLUMENES: [f32; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 const ESCALAS_UI: [f32; 5] = [0.8, 0.9, 1.0, 1.1, 1.2];
@@ -47,7 +46,6 @@ impl Default for Ajustes {
 
 impl Ajustes {
     pub fn cargar() -> Self {
-        let mut contenido = String::new();
         let Ok(exe) = std::env::current_exe() else {
             return Self::default();
         };
@@ -55,13 +53,25 @@ impl Ajustes {
             return Self::default();
         };
         let ruta = parent.join("ajustes.txt");
-        if let Err(error) = std::fs::read_to_string(&ruta).and_then(|texto| {
-            contenido = texto;
-            Ok(())
-        }) {
-            eprintln!("[ajustes] no se pudo leer {RUTA_AJUSTES}: {error}");
-            return Self::default();
-        }
+        let contenido = match std::fs::read_to_string(&ruta) {
+            Ok(texto) => texto,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let ajustes = Self::default();
+                if let Err(error_guardado) =
+                    std::fs::write(&ruta, ajustes.a_texto().as_bytes())
+                {
+                    eprintln!("[ajustes] no se pudo crear {ruta:?}: {error_guardado}");
+                } else {
+                    eprintln!("[ajustes] creado {ruta:?} con valores por defecto");
+                }
+                establecer_idioma(ajustes.idioma);
+                return ajustes;
+            }
+            Err(error) => {
+                eprintln!("[ajustes] no se pudo leer {ruta:?}: {error}");
+                return Self::default();
+            }
+        };
 
         let mut ajustes = Self::default();
         for linea in contenido.lines() {
@@ -87,17 +97,26 @@ impl Ajustes {
     }
 
     pub fn guardar(&self) -> GameResult {
-        let contenido = format!(
-            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\npsicodelia={}\nescala_ui={}\nidioma={}\n",
-            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.psicodelia, self.escala_ui, self.idioma.id()
-        );
         let exe = std::env::current_exe()?;
         let parent = exe.parent().ok_or_else(|| {
             ggez::GameError::ResourceLoadError("no se pudo localizar la carpeta del ejecutable".to_string())
         })?;
-        std::fs::write(parent.join("ajustes.txt"), contenido.as_bytes())?;
+        std::fs::write(parent.join("ajustes.txt"), self.a_texto().as_bytes())?;
         establecer_idioma(self.idioma);
         Ok(())
+    }
+
+    fn a_texto(&self) -> String {
+        format!(
+            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\npsicodelia={}\nescala_ui={}\nidioma={}\n",
+            self.resolucion,
+            self.volumen_interfaz,
+            self.volumen_musica,
+            self.calidad_grafica,
+            self.psicodelia,
+            self.escala_ui,
+            self.idioma.id()
+        )
     }
 
     pub fn modo_ventana(&self, pantalla_completa: bool) -> WindowMode {
@@ -471,6 +490,14 @@ mod pruebas {
         assert_eq!(ajustes.idioma, Idioma::Ingles);
         assert!(ajustes.ajustar(1));
         assert_eq!(ajustes.idioma, Idioma::Espanol);
+    }
+
+    #[test]
+    fn ajustes_por_defecto_tienen_texto_completo() {
+        let texto = Ajustes::default().a_texto();
+        assert!(texto.contains("resolucion=0"));
+        assert!(texto.contains("calidad_grafica=1"));
+        assert!(texto.contains("idioma=0"));
     }
 }
 
