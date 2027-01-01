@@ -367,8 +367,35 @@ fn crear_plataforma_perseguidor(
     None
 }
 
-/// Crea un nivel: plataformas alcanzables, colores base y enemigos.
+/// Cuántos niveles se sortean como mucho hasta dar con uno superable.
+const INTENTOS_NIVEL: usize = 60;
+
+/// Crea un nivel que se puede terminar sin pisar trampas.
 pub fn generar_nivel(rng: &mut impl Rng, nivel: u32, modo_infinito: bool) -> Nivel {
+    let mut generado = sortear_nivel(rng, nivel, modo_infinito);
+    for _ in 1..INTENTOS_NIVEL {
+        if tiene_ruta_segura(&generado.plataformas, nivel, modo_infinito) {
+            return generado;
+        }
+        generado = sortear_nivel(rng, nivel, modo_infinito);
+    }
+    // Casi imposible llegar aquí; por si acaso, al menos sin trampas.
+    for plataforma in &mut generado.plataformas {
+        plataforma.es_trampa = false;
+    }
+    generado
+}
+
+fn tiene_ruta_segura(plataformas: &[Plataforma], nivel: u32, modo_infinito: bool) -> bool {
+    // Azar propio: el ensayo no altera la partida con `--semilla`.
+    let mut rng = StdRng::seed_from_u64(0);
+    let mut jugador = crear_jugador(&mut rng, 0.0);
+    ajustar_dificultad_jugador(&mut jugador, nivel, modo_infinito);
+    crate::alcance::hay_ruta(&jugador, plataformas, &mut rng)
+}
+
+/// Sortea plataformas, colores base y enemigos, sin comprobar la ruta.
+fn sortear_nivel(rng: &mut impl Rng, nivel: u32, modo_infinito: bool) -> Nivel {
     let p = parametros(nivel, modo_infinito);
     let mut plataformas = crear_plataformas(rng, nivel, modo_infinito, &p);
     let hue_fondo = rng.gen::<f32>();
@@ -2753,6 +2780,22 @@ mod pruebas {
             .iter()
             .all(|e| matches!(e, Entidad::Perseguidor(_))));
         assert!(nivel.plataformas.iter().all(|p| !p.es_trampa));
+    }
+
+    #[test]
+    fn todos_los_niveles_tienen_ruta_sin_trampas() {
+        for infinito in [false, true] {
+            for nivel in 1..=45 {
+                for semilla in 0..40 {
+                    let mut rng = StdRng::seed_from_u64(semilla * 1000 + nivel as u64);
+                    let generado = generar_nivel(&mut rng, nivel, infinito);
+                    assert!(
+                        tiene_ruta_segura(&generado.plataformas, nivel, infinito),
+                        "nivel {nivel} (infinito: {infinito}, semilla {semilla}) sin ruta"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

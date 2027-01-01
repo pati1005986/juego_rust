@@ -7,6 +7,7 @@
 //! * `--nivel N`   nivel desde el que "Continuar historia" arranca.
 //! * `--semilla S` semilla fija: los niveles generados son reproducibles.
 
+mod alcance;
 mod assets;
 mod ajustes;
 #[allow(dead_code)]
