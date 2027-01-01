@@ -78,7 +78,6 @@ pub fn traducir(contenido: &str) -> String {
         "ENTER / ESPACIO / R: reintentar desde el nivel 1" =>
             "ENTER / SPACE / R: retry from level 1".to_string(),
         "ESC: menú principal" => "ESC: main menu".to_string(),
-        "DASH [SHIFT]" => "DASH [SHIFT]".to_string(),
         "UNA PRODUCCIÓN INDEPENDIENTE" => "AN INDEPENDENT PRODUCTION".to_string(),
         "DISEÑO Y PROGRAMACIÓN" => "DESIGN AND PROGRAMMING".to_string(),
         "ARTE Y ANIMACIÓN" => "ART AND ANIMATION".to_string(),

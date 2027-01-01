@@ -1,3 +1,5 @@
+use crate::interfaz::{OPACIDAD_PANEL, OPACIDAD_PANEL_ELEGIDO};
+use crate::physics::con_alfa;
 use ggez::conf::{FullscreenType, WindowMode};
 use ggez::glam::Vec2;
 use ggez::graphics::{
@@ -245,22 +247,27 @@ impl Ajustes {
         escena: &mut Canvas,
         lienzo: &mut Canvas,
         recursos: &crate::assets::Recursos,
+        tiempo: f32,
+        hue_plataformas: f32,
     ) -> GameResult {
         let escala = self.escala_ui();
         let mut fondo = MeshBuilder::new();
         fondo.rectangle(
             DrawMode::fill(),
             graphics::Rect::new(0.0, 0.0, 800.0, 600.0),
-            Color::from_rgba(12, 7, 24, 242),
+            Color::from_rgba(12, 7, 24, 166),
         )?;
         escena.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
 
         let mut fondo = MeshBuilder::new();
-        agregar_panel_pixel(
+        crate::interfaz::agregar_panel_plataforma(
             &mut fondo,
             escalar_rect(graphics::Rect::new(70.0, 54.0, 660.0, 492.0), escala),
-            Color::from_rgb(27, 16, 43),
-            Color::from_rgb(220, 133, 255),
+            con_alfa(Color::from_rgb(27, 16, 43), OPACIDAD_PANEL),
+            hue_plataformas,
+            tiempo,
+            0.0,
+            false,
         )?;
 
         for opcion in 0..CANTIDAD_OPCIONES {
@@ -269,19 +276,18 @@ impl Ajustes {
                 escala,
             );
             let color = if opcion == self.seleccion {
-                Color::from_rgb(92, 40, 120)
+                con_alfa(Color::from_rgb(92, 40, 120), OPACIDAD_PANEL_ELEGIDO)
             } else {
-                Color::from_rgb(39, 26, 56)
+                con_alfa(Color::from_rgb(39, 26, 56), OPACIDAD_PANEL)
             };
-            agregar_panel_pixel(
+            crate::interfaz::agregar_panel_plataforma(
                 &mut fondo,
                 rect,
                 color,
-                if opcion == self.seleccion {
-                    Color::from_rgb(255, 220, 120)
-                } else {
-                    Color::from_rgb(104, 79, 125)
-                },
+                hue_plataformas,
+                tiempo,
+                opcion as f32 * 0.37,
+                opcion == self.seleccion,
             )?;
         }
         lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
@@ -374,30 +380,6 @@ fn escalar_punto(punto: Vec2, escala: f32) -> Vec2 {
         400.0 + (punto.x - 400.0) * escala,
         300.0 + (punto.y - 300.0) * escala,
     )
-}
-
-pub fn agregar_panel_pixel(
-    malla: &mut MeshBuilder,
-    rect: graphics::Rect,
-    fondo: Color,
-    borde: Color,
-) -> GameResult {
-    malla.rectangle(DrawMode::fill(), rect, fondo)?;
-    malla.rectangle(DrawMode::stroke(4.0), rect, borde)?;
-    let pixel = 8.0;
-    for (x, y) in [
-        (rect.x, rect.y),
-        (rect.x + rect.w - pixel, rect.y),
-        (rect.x, rect.y + rect.h - pixel),
-        (rect.x + rect.w - pixel, rect.y + rect.h - pixel),
-    ] {
-        malla.rectangle(
-            DrawMode::fill(),
-            graphics::Rect::new(x, y, pixel, pixel),
-            borde,
-        )?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

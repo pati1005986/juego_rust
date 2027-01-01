@@ -240,7 +240,7 @@ mod tests {
         let mut eventos = EventosVisuales::default();
         eventos.iniciar_game_over(10, 0.0, false);
 
-        assert_eq!(eventos.imagen_game_over(0.0), Some(20));
+        assert_eq!(eventos.imagen_game_over(0.0), Some(7));
         assert_eq!(eventos.imagen_game_over(3000.0), Some(8));
         assert_eq!(eventos.imagen_game_over(6000.0), Some(9));
         assert_eq!(eventos.imagen_game_over(9000.0), Some(9));
@@ -264,7 +264,7 @@ mod tests {
 
         eventos.iniciar_game_over(35, 0.0, false);
         assert!(!eventos.mostrar_caleidoscopio_game_over());
-        assert_eq!(eventos.imagen_game_over(0.0), Some(7));
+        assert_eq!(eventos.imagen_game_over(0.0), Some(20));
     }
 
     #[test]

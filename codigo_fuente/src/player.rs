@@ -125,9 +125,9 @@ pub struct Jugador {
     // --- Dash ---
     pub dash_habilitado: bool,
     dashes_maximos: i32,
-    pub dashes_disponibles: i32,
+    dashes_disponibles: i32,
     pub dash_restante: i32,
-    pub dash_enfriamiento: i32,
+    dash_enfriamiento: i32,
     dash_direccion: i32,
     pub dash_ejecutado_este_frame: bool,
     rastro: Vec<Rastro>,
@@ -1097,6 +1097,24 @@ impl Jugador {
     pub fn solicitar_salto(&mut self) {
         self.buffer_salto_restante = Self::BUFFER_SALTO_FRAMES;
         self.tecla_salto_soltada = false;
+    }
+
+    /// `true` si el dash puede usarse ahora mismo.
+    pub fn dash_listo(&self) -> bool {
+        self.dash_restante == 0 && self.dash_enfriamiento <= 0 && self.dashes_disponibles > 0
+    }
+
+    /// Recarga del dash para el HUD (0..=1). Solo llega a 1 cuando está listo:
+    /// en el aire, ya enfriado, le falta el último tramo hasta tocar suelo.
+    pub fn carga_dash(&self) -> f32 {
+        if self.dash_restante > 0 {
+            return 0.0;
+        }
+        if self.dash_listo() {
+            return 1.0;
+        }
+        let avance = 1.0 - self.dash_enfriamiento as f32 / Self::DASH_ENFRIAMIENTO as f32;
+        avance.clamp(0.0, 0.85)
     }
 
     /// Impulso horizontal rápido; se recarga al tocar suelo.

@@ -1848,6 +1848,15 @@ impl Juego {
 
     /// Opacidad del HUD, que se dibuja por encima del filtro CRT: se atenúa
     /// bajo los menús y desaparece cuando una escena cubre la pantalla.
+    fn matiz_interfaz(&self) -> f32 {
+        let jugador_x = self.jugador.rect.centro_x();
+        self.plataformas
+            .iter()
+            .min_by_key(|plataforma| (plataforma.rect.centro_x() - jugador_x).abs())
+            .map(|plataforma| plataforma.hue)
+            .unwrap_or(self.hue_fondo)
+    }
+
     fn opacidad_hud(&self) -> f32 {
         match self.estado {
             EstadoJuego::Transicion => 1.0,
@@ -1883,6 +1892,7 @@ impl Juego {
     }
 
     fn dibujar_hud(&self, ctx: &Context, lienzo: &mut Canvas) -> GameResult {
+        use crate::interfaz as ui;
         let opacidad = self.opacidad_hud();
         if opacidad <= 0.0 {
             return Ok(());
@@ -1890,117 +1900,149 @@ impl Juego {
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let r = &self.recursos;
         let blanco = Color::from_rgb(255, 245, 255);
-        let sombra = Color::new(0.0, 0.0, 0.0, 0.6 * opacidad);
+        let dorado = Color::from_rgb(255, 220, 120);
+        let menta = Color::from_rgb(140, 255, 220);
+        let rosa = Color::from_rgb(255, 150, 230);
         let escala_ui = self.ajustes.escala_ui();
-        let mut paneles = MeshBuilder::new();
-        for panel in [
-            graphics::Rect::new(24.0, 16.0, 330.0, 76.0),
-            graphics::Rect::new(446.0, 16.0, 330.0, 76.0),
-        ] {
-            crate::ajustes::agregar_panel_pixel(
-                &mut paneles,
-                panel,
-                Color::new(0.08, 0.04, 0.14, 0.88 * opacidad),
-                Color::new(0.72, 0.39, 0.9, 0.92 * opacidad),
-            )?;
-        }
-        lienzo.draw(&Mesh::from_data(ctx, paneles.build()), DrawParam::new());
-        // ggez mezcla el texto como alfa premultiplicada: para atenuarlo hay
-        // que bajar también el RGB, no solo la opacidad.
-        let atenuado = |c: Color| {
-            Color::new(
-                c.r * opacidad,
-                c.g * opacidad,
-                c.b * opacidad,
-                c.a * opacidad,
-            )
-        };
-        let texto_con_sombra =
-            |lienzo: &mut Canvas, contenido: String, tamano: f32, pos: Vec2, color: Color| {
-                let derecha = pos.x > ANCHO as f32 / 2.0;
-                let ancho = 300.0;
-                let alineacion = TextLayout {
-                    h_align: if derecha {
-                        graphics::TextAlign::End
-                    } else {
-                        graphics::TextAlign::Begin
-                    },
-                    v_align: graphics::TextAlign::Begin,
-                };
-                let texto = crate::interfaz::texto_ajustado(
-                    ctx,
-                    r,
-                    contenido,
-                    tamano * escala_ui,
-                    ancho,
-                    36.0,
-                    alineacion,
-                )?;
-                let origen = Vec2::new(
-                    if derecha {
-                        ANCHO as f32 - 40.0
-                    } else {
-                        40.0
-                    },
-                    pos.y,
-                );
-                lienzo.draw(
-                    &texto,
-                    DrawParam::new()
-                        .dest(origen + Vec2::new(2.0, 2.0))
-                        .color(sombra),
-                );
-                lienzo.draw(&texto, DrawParam::new().dest(origen).color(atenuado(color)));
-                Ok::<(), ggez::GameError>(())
-            };
+        let hue_ui = self.matiz_interfaz();
+        let fondo_panel = Color::new(0.08, 0.04, 0.14, ui::OPACIDAD_PANEL);
+        let (margen, arriba) = (24.0, 16.0);
+        let relleno = 15.0 * escala_ui;
+        let mut malla = MeshBuilder::new();
+        // Los textos van después de la malla: (texto, posición, color).
+        let mut textos: Vec<(graphics::Text, Vec2, Color)> = Vec::new();
 
-        let titulo_nivel = if self.modo_infinito {
-            format!("INFINITO · Nivel {}", self.nivel)
-        } else {
-            format!("Nivel {}", self.nivel)
-        };
-        texto_con_sombra(lienzo, titulo_nivel, 26.0, Vec2::new(40.0, 24.0), blanco)?;
+        // --- Izquierda: nivel y, en infinito, puntaje ---
+        let mut lineas = vec![(
+            if self.modo_infinito { "INFINITO · Nivel " } else { "Nivel " },
+            self.nivel.to_string(),
+            blanco,
+        )];
         if self.modo_infinito && self.estado != EstadoJuego::GameOver {
-            texto_con_sombra(
-                lienzo,
-                format!("Puntaje {}", self.puntaje),
-                22.0,
-                Vec2::new(40.0, 54.0),
-                Color::from_rgb(255, 220, 120),
-            )?;
+            lineas.push(("Puntaje ", self.puntaje.to_string(), dorado));
+        }
+        let celda = 2.0 * escala_ui;
+        let alto_linea = 26.0 * escala_ui;
+        let mut ancho_izquierdo = 0.0_f32;
+        let mut medidas = Vec::new();
+        for (etiqueta, cifras, color) in lineas {
+            // Se traduce la frase entera (las traducciones la esperan con número)
+            // y se le quitan las cifras, que se dibujan aparte.
+            let frase = crate::localizacion::traducir(&format!("{etiqueta}{cifras}"));
+            let etiqueta = frase.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+            let texto = r.texto(etiqueta, 20.0 * escala_ui);
+            let medida = texto.measure(ctx)?;
+            let x_cifras = medida.x + 9.0 * escala_ui;
+            ancho_izquierdo = ancho_izquierdo.max(x_cifras + ui::ancho_numero(&cifras, celda));
+            medidas.push((texto, Vec2::from(medida), x_cifras, cifras, color));
+        }
+        let panel_izquierdo = graphics::Rect::new(
+            margen,
+            arriba,
+            ancho_izquierdo + 2.0 * relleno,
+            medidas.len() as f32 * alto_linea + 16.0 * escala_ui,
+        );
+        ui::agregar_panel_plataforma(&mut malla, panel_izquierdo, fondo_panel, hue_ui, tiempo, 0.0, false)?;
+        for (i, (texto, medida, x_cifras, cifras, color)) in medidas.into_iter().enumerate() {
+            let centro = arriba + 8.0 * escala_ui + (i as f32 + 0.5) * alto_linea;
+            let x = margen + relleno;
+            ui::agregar_numero(&mut malla, &cifras, x + x_cifras, centro - 3.5 * celda, celda, color)?;
+            textos.push((texto, Vec2::new(x, centro - medida.y / 2.0), color));
         }
 
-        let dash_listo = self.jugador.dashes_disponibles > 0 && self.jugador.dash_enfriamiento <= 0;
-        let color_dash = if dash_listo {
-            Color::from_rgb(140, 255, 220)
+        // --- Derecha: dash y combo ---
+        let combo = if self.reloj_ms <= self.combo.expira_ms { self.combo.actual } else { 0 };
+        let combo_visible = combo >= 2;
+        let cifras_combo = combo.to_string();
+        let celda_combo = 3.0 * escala_ui;
+        let texto_combo = r.texto("COMBO", 16.0 * escala_ui);
+        let medida_combo = Vec2::from(texto_combo.measure(ctx)?);
+        let ancho_combo = medida_combo.x + 10.0 * escala_ui + ui::ancho_numero(&cifras_combo, celda_combo);
+        let ancho_derecho = if combo_visible {
+            (132.0 * escala_ui).max(ancho_combo + 2.0 * relleno)
         } else {
-            Color::new(1.0, 1.0, 1.0, 0.35)
+            132.0 * escala_ui
         };
-        texto_con_sombra(
-            lienzo,
-            "DASH [SHIFT]".to_string(),
-            22.0,
-            Vec2::new(ANCHO as f32 - 150.0, 26.0),
-            color_dash,
+        let alto_derecho = if combo_visible { 90.0 } else { 50.0 } * escala_ui;
+        let x = ANCHO as f32 - margen - ancho_derecho;
+        ui::agregar_panel_plataforma(
+            &mut malla,
+            graphics::Rect::new(x, arriba, ancho_derecho, alto_derecho),
+            fondo_panel,
+            hue_ui,
+            tiempo,
+            0.6,
+            false,
         )?;
-
-        let combo_visible = if self.reloj_ms <= self.combo.expira_ms {
-            self.combo.actual
+        let (color_rayo, color_barra, color_tecla) = if self.jugador.dash_listo() {
+            (menta, menta, blanco)
         } else {
-            0
+            (Color::from_rgb(106, 96, 120), Color::from_rgb(69, 165, 176), Color::from_rgb(167, 157, 181))
         };
-        if combo_visible >= 2 {
-            let latido = 1.0 + 0.08 * (tiempo * 10.0).sin();
-            texto_con_sombra(
-                lienzo,
-                format!("COMBO x{combo_visible}"),
-                24.0 * latido,
-                Vec2::new(ANCHO as f32 - 150.0, 54.0),
-                Color::from_rgb(255, 150, 230),
+        ui::agregar_rayo(
+            &mut malla,
+            x + relleno,
+            arriba + 12.0 * escala_ui,
+            3.0 * escala_ui,
+            color_rayo,
+        )?;
+        let x_barra = x + 48.0 * escala_ui;
+        ui::agregar_barra(
+            &mut malla,
+            graphics::Rect::new(
+                x_barra,
+                arriba + 32.0 * escala_ui,
+                x + ancho_derecho - relleno - x_barra,
+                6.0 * escala_ui,
+            ),
+            self.jugador.carga_dash(),
+            color_barra,
+        )?;
+        let tecla = r.texto("SHIFT", 15.0 * escala_ui);
+        let medida_tecla = Vec2::from(tecla.measure(ctx)?);
+        textos.push((
+            tecla,
+            Vec2::new(x_barra, arriba + 19.0 * escala_ui - medida_tecla.y / 2.0),
+            color_tecla,
+        ));
+        if combo_visible {
+            let restante = ((self.combo.expira_ms - self.reloj_ms) / DURACION_COMBO_MS) as f32;
+            // Las cifras dan un saltito justo al subir el combo.
+            let salto = if restante > 0.95 { 2.0 * escala_ui } else { 0.0 };
+            let centro = arriba + 59.0 * escala_ui;
+            let x_texto = x + (ancho_derecho - ancho_combo) / 2.0;
+            ui::agregar_numero(
+                &mut malla,
+                &cifras_combo,
+                x_texto + medida_combo.x + 10.0 * escala_ui,
+                centro - 3.5 * celda_combo - salto,
+                celda_combo,
+                rosa,
+            )?;
+            textos.push((texto_combo, Vec2::new(x_texto, centro - medida_combo.y / 2.0), rosa));
+            ui::agregar_barra(
+                &mut malla,
+                graphics::Rect::new(
+                    x + relleno,
+                    arriba + 77.0 * escala_ui,
+                    ancho_derecho - 2.0 * relleno,
+                    4.0 * escala_ui,
+                ),
+                restante,
+                rosa,
             )?;
         }
 
-        if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
+        lienzo.draw(
+            &Mesh::from_data(ctx, malla.build()),
+            DrawParam::new().color(Color::new(1.0, 1.0, 1.0, opacidad)),
+        );
+        for (texto, pos, color) in &textos {
+            ui::dibujar_texto_contorno(lienzo, texto, *pos, *color, opacidad);
+        }
+
+        if self.cartel_nivel > 0
+ && self.estado == EstadoJuego::Jugando {
             let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
             let texto = crate::interfaz::texto_ajustado(
                 ctx,
@@ -2104,6 +2146,7 @@ impl Juego {
         let mut malla = MeshBuilder::new();
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let escala = self.ajustes.escala_ui();
+        let hue_ui = self.matiz_interfaz();
         for (i, _) in opciones.iter().enumerate() {
             let rect = graphics::Rect::new(
                 ANCHO as f32 / 2.0 - 180.0 * escala,
@@ -2118,19 +2161,18 @@ impl Juego {
                 0.0
             };
             let fondo = if elegido {
-                Color::new(0.55 + 0.1 * pulso, 0.18, 0.62, 0.95)
+                Color::new(0.55 + 0.1 * pulso, 0.18, 0.62, crate::interfaz::OPACIDAD_PANEL_ELEGIDO)
             } else {
-                Color::new(0.16, 0.08, 0.22, 0.85)
+                Color::new(0.16, 0.08, 0.22, crate::interfaz::OPACIDAD_PANEL)
             };
-            crate::ajustes::agregar_panel_pixel(
+            crate::interfaz::agregar_panel_plataforma(
                 &mut malla,
                 rect,
                 fondo,
-                if elegido {
-                    Color::from_rgb(255, 220, 120)
-                } else {
-                    Color::new(0.72, 0.62, 0.8, 0.55)
-                },
+                hue_ui,
+                tiempo,
+                i as f32 * 0.37,
+                elegido,
             )?;
         }
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
@@ -2170,12 +2212,16 @@ impl Juego {
         lienzo: &mut Canvas,
     ) -> GameResult {
         let mut malla = MeshBuilder::new();
+        let tiempo = (self.reloj_ms / 1000.0) as f32;
         let panel = graphics::Rect::new(75.0, 115.0, 650.0, 370.0);
-        crate::ajustes::agregar_panel_pixel(
+        crate::interfaz::agregar_panel_plataforma(
             &mut malla,
             panel,
             Color::from_rgb(22, 18, 30),
-            Color::from_rgb(255, 215, 120),
+            self.matiz_interfaz(),
+            tiempo,
+            0.0,
+            true,
         )?;
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
 
@@ -2235,18 +2281,21 @@ impl Juego {
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let flotacion = (tiempo * 1.6).sin() * 4.0;
         let mut marco = MeshBuilder::new();
-        crate::ajustes::agregar_panel_pixel(
+        crate::interfaz::agregar_panel_plataforma(
             &mut marco,
             graphics::Rect::new(190.0, 46.0, 420.0, 124.0),
-            Color::from_rgba(27, 16, 43, 232),
-            Color::from_rgb(220, 133, 255),
+            con_alfa(Color::from_rgb(27, 16, 43), crate::interfaz::OPACIDAD_PANEL),
+            self.matiz_interfaz(),
+            tiempo,
+            0.0,
+            true,
         )?;
         interfaz.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
         self.texto_centrado(
             ctx,
             interfaz,
-            "MR. PATI",
-            64.0,
+            "Bazio",
+            62.0,
             80.0 + flotacion,
             Color::from_rgb(255, 230, 255),
         )?;
@@ -2386,8 +2435,24 @@ impl EventHandler<GameError> for Juego {
             }
             EstadoJuego::Menu => self.dibujar_menu(ctx, &mut escena, &mut interfaz)?,
             EstadoJuego::Ajustes => {
+                self.dibujar_fondo_pixel(
+                    ctx,
+                    &mut escena,
+                    (self.reloj_ms / 1000.0) as f32,
+                    self.hue_fondo,
+                    0.0,
+                    self.nivel_estetico(),
+                    Vec2::ZERO,
+                )?;
                 self.ajustes
-                    .dibujar(ctx, &mut escena, &mut interfaz, &self.recursos)?
+                    .dibujar(
+                        ctx,
+                        &mut escena,
+                        &mut interfaz,
+                        &self.recursos,
+                        (self.reloj_ms / 1000.0) as f32,
+                        self.matiz_interfaz(),
+                    )?
             },
             EstadoJuego::IntroInfinito => {
                 self.dibujar_partida(ctx, &mut escena)?;
@@ -2643,10 +2708,11 @@ mod pruebas {
     }
 
     #[test]
-    fn victoria_solo_al_completar_el_nivel_30() {
-        assert!(!debe_mostrar_victoria(29, false));
-        assert!(debe_mostrar_victoria(30, false));
-        assert!(!debe_mostrar_victoria(30, true));
+    fn victoria_solo_al_completar_el_nivel_final() {
+        assert!(!debe_mostrar_victoria(30, false));
+        assert!(!debe_mostrar_victoria(NIVEL_FINAL - 1, false));
+        assert!(debe_mostrar_victoria(NIVEL_FINAL, false));
+        assert!(!debe_mostrar_victoria(NIVEL_FINAL, true));
     }
 
     #[test]

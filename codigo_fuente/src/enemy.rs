@@ -429,7 +429,7 @@ impl EntidadGris {
     fn percibir(&self, objetivo: &Rectangulo, plataformas: &[Plataforma]) -> (bool, bool, f32) {
         let dx = objetivo.centro_x() - self.rect.centro_x();
         let dy = objetivo.centro_y() - self.rect.centro_y();
-        let distancia = ((dx * dx + dy * dy) as f32).sqrt();
+        let distancia = (dx as f32).hypot(dy as f32);
         // Mientras persigue levanta y baja la vista: no te pierde por un salto.
         let alto_vision = if self.estado == EstadoIA::Persecucion { 170 } else { 80 };
         let en_rango = (dx.abs() as f32) < self.rango_deteccion && dy.abs() < alto_vision;
@@ -872,6 +872,12 @@ impl EntidadGris {
                 self.en_suelo = true;
                 self.plataforma_actual = Some(indice);
             }
+        }
+
+        // Cayó al vacío: sin esto seguiría cayendo para siempre.
+        if self.rect.arriba() > ALTO + 50 {
+            self.activa = false;
+            return;
         }
 
         if self.en_suelo && !estaba_en_suelo {
@@ -1593,6 +1599,18 @@ mod tests {
     fn enemigo() -> EntidadGris {
         let mut rng = rand::rngs::StdRng::seed_from_u64(7);
         EntidadGris::nueva(&mut rng, 100, 100, 1.0, 2.0, 200.0)
+    }
+
+    #[test]
+    fn enemigo_que_cae_al_vacio_se_desactiva() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let mut enemigo = enemigo();
+        let jugador = Rectangulo::nuevo(400, 300, 40, 70);
+        for _ in 0..1000 {
+            enemigo.mover(&[], Some(&jugador), &mut rng);
+        }
+        assert!(!enemigo.activa);
+        assert!(enemigo.rect.arriba() < ALTO + 200);
     }
 
     #[test]
