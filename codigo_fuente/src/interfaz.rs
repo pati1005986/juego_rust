@@ -1,11 +1,17 @@
+//! Funciones para la interfaz del juego.
+//! se ecuentran aquí los elementos gráficos que se dibujan encima de la escena, como paneles, iconos y textos.
+
+
 use crate::assets::Recursos;
 use crate::estilo_ui::{EstiloUi, PIXEL};
 use crate::physics::con_alfa;
 use ggez::glam::Vec2;
-use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, MeshBuilder, Text, TextLayout};
+use ggez::graphics::{
+    self, Canvas, Color, DrawMode, DrawParam, MeshBuilder, Text, TextAlign, TextLayout,
+};
 use ggez::{Context, GameResult};
 
-pub fn texto_ajustado(
+fn texto_ajustado(
     ctx: &Context,
     recursos: &Recursos,
     contenido: impl Into<String>,
@@ -30,8 +36,10 @@ pub fn texto_ajustado(
     }
 }
 
-/// Opacidad del relleno de los paneles: deja ver la escena de detrás.
+/// Opacidad del relleno de los paneles de menú, que ya tienen un velo detrás.
 pub const OPACIDAD_PANEL: f32 = 0.25;
+/// El HUD va directamente sobre la partida: necesita más fondo para leerse.
+pub const OPACIDAD_PANEL_HUD: f32 = 0.62;
 /// La opción elegida va algo más opaca para que se distinga del resto.
 pub const OPACIDAD_PANEL_ELEGIDO: f32 = 0.5;
 
@@ -176,6 +184,21 @@ pub fn agregar_rayo(malla: &mut MeshBuilder, x: f32, y: f32, celda: f32, color: 
     agregar_patron(malla, &RAYO, x, y, celda, color)
 }
 
+const FLECHA: [&str; 7] = ["X...", "XX..", "XXX.", "XXXX", "XXX.", "XX..", "X..."];
+const FLECHA_IZQUIERDA: [&str; 7] = ["...X", "..XX", ".XXX", "XXXX", ".XXX", "..XX", "...X"];
+
+/// Flecha de 4x7 celdas centrada en `centro`.
+pub fn agregar_flecha(
+    malla: &mut MeshBuilder,
+    centro: Vec2,
+    celda: f32,
+    derecha: bool,
+    color: Color,
+) -> GameResult {
+    let patron = if derecha { &FLECHA } else { &FLECHA_IZQUIERDA };
+    agregar_patron(malla, patron, centro.x - 2.0 * celda, centro.y - 3.5 * celda, celda, color)
+}
+
 /// Ancho de una cifra con su separación, en celdas.
 const PASO_CIFRA: f32 = 7.0;
 
@@ -222,14 +245,48 @@ pub fn agregar_barra(
     Ok(())
 }
 
-/// Texto con contorno negro, legible sobre paneles translúcidos.
-pub fn dibujar_texto_contorno(
+/// Una línea de texto de la interfaz. Se centra en vertical sobre `pos` y se
+/// encoge si no cabe en `ancho` x `alto`.
+#[derive(Debug, Clone, Copy)]
+pub struct Linea {
+    pub pos: Vec2,
+    pub tamano: f32,
+    /// Su alfa es la opacidad de todo el texto, contorno incluido.
+    pub color: Color,
+    pub alineacion: TextAlign,
+    pub ancho: f32,
+    pub alto: f32,
+}
+
+/// Punto único por el que pasan los textos de menús, ajustes y carteles.
+pub fn dibujar_linea(
+    ctx: &Context,
     lienzo: &mut Canvas,
-    texto: &Text,
-    pos: Vec2,
-    color: Color,
-    opacidad: f32,
-) {
+    recursos: &Recursos,
+    contenido: impl Into<String>,
+    linea: Linea,
+) -> GameResult {
+    let texto = texto_ajustado(
+        ctx,
+        recursos,
+        contenido,
+        linea.tamano,
+        linea.ancho,
+        linea.alto,
+        TextLayout {
+            h_align: linea.alineacion,
+            v_align: TextAlign::Middle,
+        },
+    )?;
+    dibujar_texto_contorno(lienzo, &texto, linea.pos, linea.color);
+    Ok(())
+}
+
+/// Texto con contorno negro, legible sobre cualquier fondo. El alfa del color
+/// es la opacidad del conjunto.
+pub fn dibujar_texto_contorno(lienzo: &mut Canvas, texto: &Text, pos: Vec2, color: Color) {
+    let opacidad = color.a;
+    let color = con_alfa(color, 1.0);
     // ggez mezcla el texto como alfa premultiplicada: para atenuarlo hay
     // que bajar también el RGB, no solo la opacidad.
     let atenuar = |c: Color| Color::new(c.r * opacidad, c.g * opacidad, c.b * opacidad, c.a * opacidad);
@@ -246,6 +303,9 @@ mod pruebas {
     #[test]
     fn los_patrones_son_rectangulares_y_las_cifras_distintas() {
         assert!(RAYO.iter().all(|l| l.len() == 7));
+        for (derecha, izquierda) in FLECHA.iter().zip(FLECHA_IZQUIERDA) {
+            assert_eq!(derecha.chars().rev().collect::<String>(), izquierda);
+        }
         for (i, cifra) in CIFRAS.iter().enumerate() {
             assert!(cifra.iter().all(|l| l.len() == 5));
             assert!(!CIFRAS[..i].contains(cifra));

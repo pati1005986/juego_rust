@@ -9,12 +9,13 @@
 //! con `--semilla` una partida es reproducible.
 
 use crate::ajustes::{Ajustes, CalidadGrafica};
+use crate::animacion_ui::{apertura_cartel, AnimacionUi};
 use crate::assets::{EfectoAnimacion, Progreso, Recursos};
 use crate::assets::gui_sounds::EfectoGui;
 use crate::cache_fondo::{CacheFondo, Clave};
 use crate::caleidoscopio::AnimacionCaleidoscopio;
 use crate::enemy::{crear_perseguidor, generar_entidades, Entidad};
-use crate::estilo_ui::EstiloUi;
+use crate::estilo_ui::{EstiloUi, Tramo};
 use crate::eventos::EventosVisuales;
 use crate::fondo::{self, ParticulaAbstracta};
 use crate::physics::{color_desde_hue, con_alfa, Plataforma, Rectangulo};
@@ -23,7 +24,9 @@ use crate::psicodelia::{Deformacion, Escena, Psicodelia};
 use ggez::conf::FullscreenType;
 use ggez::event::EventHandler;
 use ggez::glam::Vec2;
-use ggez::graphics::{self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextLayout};
+use ggez::graphics::{
+    self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextAlign, TextLayout,
+};
 use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::{Context, GameError, GameResult};
 use rand::rngs::StdRng;
@@ -70,6 +73,10 @@ const DURACION_COMBO_MS: f64 = 2000.0;
 const COMBO_ENERGIA_MAXIMA: f32 = 8.0;
 const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
 const DURACION_CARTEL_NIVEL: i32 = 110;
+/// El que presenta un tramo nuevo de la historia dura algo más.
+const DURACION_CARTEL_TRAMO: i32 = 160;
+/// Tamaño de los textos del HUD: por debajo, la C y la O se confunden.
+const TAMANO_HUD: f32 = 21.0;
 const GRACIA_ENEMIGOS_S: f32 = 1.5;
 /// Sacudida de cámara al morir, la más fuerte del juego.
 const SHAKE_GAME_OVER: f32 = 9.0;
@@ -627,6 +634,9 @@ pub struct Juego {
     psicodelia: Psicodelia,
     gracia_enemigos: f32,
     cartel_nivel: i32,
+    animacion_ui: AnimacionUi,
+    /// Récord que había al empezar la partida infinita: el que hay que batir.
+    record_a_batir: u64,
     transicion_nivel: Option<TransicionNivel>,
     eventos: EventosVisuales,
     animacion_caleidoscopio: Option<AnimacionCaleidoscopio>,
@@ -771,6 +781,8 @@ impl Juego {
             psicodelia: Psicodelia::default(),
             gracia_enemigos: 0.0,
             cartel_nivel: 0,
+            animacion_ui: AnimacionUi::default(),
+            record_a_batir: 0,
             transicion_nivel: None,
             eventos: EventosVisuales::default(),
             animacion_caleidoscopio: None,
@@ -819,6 +831,8 @@ impl Juego {
         self.modo_infinito = modo_infinito;
         self.transicion_nivel = None;
         self.puntaje = 0;
+        self.record_a_batir = self.progreso.mejor_puntaje_infinito;
+        self.animacion_ui.reiniciar_partida();
         self.combo.reiniciar();
         let generado = generar_nivel(&mut self.rng, self.nivel, modo_infinito);
         self.jugador = crear_jugador(&mut self.rng, generado.hue_jugador);
@@ -829,7 +843,7 @@ impl Juego {
         self.psicodelia.reiniciar();
         self.alerta_enemigos = 0.0;
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
-        self.cartel_nivel = DURACION_CARTEL_NIVEL;
+        self.cartel_nivel = self.duracion_cartel();
         self.animacion_intro = if modo_infinito && iniciar_intro {
             Some(crate::intro::IntroInfinito::default())
         } else {
@@ -901,7 +915,17 @@ impl Juego {
         }
         self.reloj_ms += MS_POR_PASO;
         self.decaer_efectos();
-        if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
+        self.animacion_ui.actualizar(
+            self.reloj_ms,
+            self.estado,
+            self.jugador.dash_listo(),
+            self.avance_record(),
+        );
+        // Mientras un mensaje de la historia tapa la pantalla, el cartel espera.
+        if self.cartel_nivel > 0
+            && self.estado == EstadoJuego::Jugando
+            && !self.eventos.texto_en_curso(self.reloj_ms)
+        {
             self.cartel_nivel -= 1;
         }
         if self.estado == EstadoJuego::Jugando {
@@ -1014,6 +1038,22 @@ impl Juego {
         self.psicodelia
             .golpear(self.intensidad_shake / SHAKE_GAME_OVER);
         self.psicodelia.actualizar(DT, self.escena_psicodelica());
+    }
+
+    fn duracion_cartel(&self) -> i32 {
+        if Tramo::titulo_al_entrar(self.nivel, self.modo_infinito).is_some() {
+            DURACION_CARTEL_TRAMO
+        } else {
+            DURACION_CARTEL_NIVEL
+        }
+    }
+
+    /// Camino recorrido hasta el récord a batir, de 0 a 1.
+    fn avance_record(&self) -> f32 {
+        if self.record_a_batir == 0 {
+            return 0.0;
+        }
+        (self.puntaje as f64 / self.record_a_batir as f64).min(1.0) as f32
     }
 
     fn escena_psicodelica(&self) -> Escena {
@@ -1293,7 +1333,7 @@ impl Juego {
         self.jugador.rect.fijar_abajo(suelo.arriba());
         self.jugador.en_suelo = true;
         self.jugador.plataforma_actual = Some(0);
-        self.cartel_nivel = DURACION_CARTEL_NIVEL;
+        self.cartel_nivel = self.duracion_cartel();
         self.intensidad_shake = self.intensidad_shake.max(4.0);
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.sonidos_pendientes.push(Sonido::Transicion);
@@ -2094,7 +2134,7 @@ impl Juego {
         let menta = estilo.listo();
         let rosa = estilo.combo();
         let escala_ui = self.ajustes.escala_ui();
-        let fondo_panel = estilo.relleno(false);
+        let fondo_panel = estilo.relleno_hud();
         let (margen, arriba) = (24.0, 16.0);
         let relleno = 15.0 * escala_ui;
         let mut malla = MeshBuilder::new();
@@ -2110,6 +2150,13 @@ impl Juego {
         if self.modo_infinito && self.estado != EstadoJuego::GameOver {
             lineas.push(("Puntaje ", self.puntaje.to_string(), dorado));
         }
+        // La primera partida no tiene récord que batir: ni barra ni aviso.
+        let hay_record = lineas.len() > 1 && self.record_a_batir > 0;
+        let superado = hay_record && self.puntaje > self.record_a_batir;
+        if superado {
+            lineas.push(("¡NUEVO RÉCORD!", String::new(), menta));
+        }
+        let alto_barra = if hay_record { 12.0 * escala_ui } else { 0.0 };
         let celda = 2.0 * escala_ui;
         let alto_linea = 26.0 * escala_ui;
         let mut ancho_izquierdo = 0.0_f32;
@@ -2119,7 +2166,7 @@ impl Juego {
             // y se le quitan las cifras, que se dibujan aparte.
             let frase = crate::localizacion::traducir(&format!("{etiqueta}{cifras}"));
             let etiqueta = frase.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
-            let texto = r.texto(etiqueta, 20.0 * escala_ui);
+            let texto = r.texto(etiqueta, TAMANO_HUD * escala_ui);
             let medida = texto.measure(ctx)?;
             let x_cifras = medida.x + 9.0 * escala_ui;
             ancho_izquierdo = ancho_izquierdo.max(x_cifras + ui::ancho_numero(&cifras, celda));
@@ -2129,9 +2176,28 @@ impl Juego {
             margen,
             arriba,
             ancho_izquierdo + 2.0 * relleno,
-            medidas.len() as f32 * alto_linea + 16.0 * escala_ui,
+            medidas.len() as f32 * alto_linea + 16.0 * escala_ui + alto_barra,
         );
         ui::agregar_panel_plataforma(&mut malla, panel_izquierdo, fondo_panel, &estilo, tiempo, 0.0, false)?;
+        if hay_record {
+            // Dorada mientras se acerca; al superarlo, respira en turquesa.
+            let color = if superado {
+                crate::physics::mezclar(menta, blanco, 0.5 + 0.5 * (tiempo * 3.0).sin())
+            } else {
+                dorado
+            };
+            ui::agregar_barra(
+                &mut malla,
+                graphics::Rect::new(
+                    margen + relleno,
+                    panel_izquierdo.y + panel_izquierdo.h - 17.0 * escala_ui,
+                    ancho_izquierdo,
+                    5.0 * escala_ui,
+                ),
+                self.animacion_ui.barra_record(),
+                color,
+            )?;
+        }
         for (i, (texto, medida, x_cifras, cifras, color)) in medidas.into_iter().enumerate() {
             let centro = arriba + 8.0 * escala_ui + (i as f32 + 0.5) * alto_linea;
             let x = margen + relleno;
@@ -2144,7 +2210,7 @@ impl Juego {
         let combo_visible = combo >= 2;
         let cifras_combo = combo.to_string();
         let celda_combo = 3.0 * escala_ui;
-        let texto_combo = r.texto("COMBO", 16.0 * escala_ui);
+        let texto_combo = r.texto("COMBO", TAMANO_HUD * escala_ui);
         let medida_combo = Vec2::from(texto_combo.measure(ctx)?);
         let ancho_combo = medida_combo.x + 10.0 * escala_ui + ui::ancho_numero(&cifras_combo, celda_combo);
         let ancho_derecho = if combo_visible {
@@ -2168,12 +2234,14 @@ impl Juego {
         } else {
             (Color::from_rgb(106, 96, 120), Color::from_rgb(69, 165, 176), Color::from_rgb(167, 157, 181))
         };
+        // Al recargarse, el rayo da un saltito y se enciende.
+        let salto_dash = self.animacion_ui.salto_dash(self.reloj_ms);
         ui::agregar_rayo(
             &mut malla,
             x + relleno,
-            arriba + 12.0 * escala_ui,
+            arriba + (12.0 - 7.0 * salto_dash) * escala_ui,
             3.0 * escala_ui,
-            color_rayo,
+            crate::physics::mezclar(color_rayo, Color::WHITE, 0.8 * salto_dash),
         )?;
         let x_barra = x + 48.0 * escala_ui;
         ui::agregar_barra(
@@ -2187,7 +2255,7 @@ impl Juego {
             self.jugador.carga_dash(),
             color_barra,
         )?;
-        let tecla = r.texto("SHIFT", 15.0 * escala_ui);
+        let tecla = r.texto("SHIFT", TAMANO_HUD * escala_ui);
         let medida_tecla = Vec2::from(tecla.measure(ctx)?);
         textos.push((
             tecla,
@@ -2227,44 +2295,70 @@ impl Juego {
             DrawParam::new().color(Color::new(1.0, 1.0, 1.0, opacidad)),
         );
         for (texto, pos, color) in &textos {
-            ui::dibujar_texto_contorno(lienzo, texto, *pos, *color, opacidad);
+            ui::dibujar_texto_contorno(lienzo, texto, *pos, con_alfa(*color, opacidad));
         }
 
-        if self.cartel_nivel > 0
- && self.estado == EstadoJuego::Jugando {
+        if self.cartel_nivel > 0 && self.estado == EstadoJuego::Jugando {
             let alfa = (self.cartel_nivel as f32 / 30.0).min(1.0);
-            let texto = crate::interfaz::texto_ajustado(
-                ctx,
-                r,
-                format!("NIVEL {}", self.nivel),
-                48.0 * escala_ui,
-                ANCHO as f32 - 80.0,
-                64.0,
-                TextLayout::center(),
-            )?;
-            lienzo.draw(
-                &texto,
-                DrawParam::new()
-                    .dest(Vec2::new(ANCHO as f32 / 2.0, 200.0))
-                    .color(con_alfa(blanco, alfa)),
-            );
-            if self.resumen_combo > 0 && self.nivel > 1 {
-                let resumen = crate::interfaz::texto_ajustado(
-                    ctx,
-                    r,
-                    format!("Mejor combo del nivel anterior: x{}", self.resumen_combo),
-                    20.0 * escala_ui,
-                    ANCHO as f32 - 80.0,
-                    40.0,
-                    TextLayout::center(),
-                )?;
-                lienzo.draw(
-                    &resumen,
-                    DrawParam::new()
-                        .dest(Vec2::new(ANCHO as f32 / 2.0, 244.0))
-                        .color(con_alfa(blanco, alfa * 0.85)),
-                );
+            if let Some(titulo) = Tramo::titulo_al_entrar(self.nivel, self.modo_infinito) {
+                return self.dibujar_cartel_tramo(ctx, lienzo, titulo, &estilo);
             }
+            self.texto_centrado(
+                ctx,
+                lienzo,
+                format!("NIVEL {}", self.nivel),
+                48.0,
+                200.0,
+                con_alfa(blanco, alfa),
+            )?;
+            if self.resumen_combo > 0 && self.nivel > 1 {
+                self.texto_centrado(
+                    ctx,
+                    lienzo,
+                    format!("Mejor combo del nivel anterior: x{}", self.resumen_combo),
+                    22.0,
+                    244.0,
+                    con_alfa(dorado, alfa),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Cartel que presenta un tramo nuevo de la historia, con su estilo.
+    fn dibujar_cartel_tramo(
+        &self,
+        ctx: &Context,
+        lienzo: &mut Canvas,
+        titulo: &str,
+        estilo: &EstiloUi,
+    ) -> GameResult {
+        let apertura = apertura_cartel(self.cartel_nivel, DURACION_CARTEL_TRAMO);
+        let escala = self.ajustes.escala_ui();
+        let centro = Vec2::new(ANCHO as f32 / 2.0, 190.0);
+        let (ancho, alto) = (460.0 * escala, 104.0 * escala * apertura);
+        // Con menos alto, los bordes del panel se pisarían.
+        if alto < 20.0 {
+            return Ok(());
+        }
+        let mut malla = MeshBuilder::new();
+        crate::interfaz::agregar_panel_plataforma(
+            &mut malla,
+            graphics::Rect::new(centro.x - ancho / 2.0, centro.y - alto / 2.0, ancho, alto),
+            estilo.relleno_hud(),
+            estilo,
+            (self.reloj_ms / 1000.0) as f32,
+            0.3,
+            true,
+        )?;
+        lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
+        // Los textos aparecen cuando el panel ya les deja sitio.
+        let alfa = ((apertura - 0.7) / 0.3).clamp(0.0, 1.0);
+        if alfa > 0.0 {
+            let nivel = format!("NIVEL {}", self.nivel);
+            let y = centro.y;
+            self.texto_centrado(ctx, lienzo, nivel, 23.0, y - 27.0 * escala, con_alfa(estilo.texto(), alfa))?;
+            self.texto_centrado(ctx, lienzo, titulo, 44.0, y + 14.0 * escala, con_alfa(estilo.destacado(), alfa))?;
         }
         Ok(())
     }
@@ -2278,39 +2372,26 @@ impl Juego {
         y: f32,
         color: Color,
     ) -> GameResult {
-        let ancho = ANCHO as f32 - 80.0;
-        let alto = 72.0;
-        let texto = crate::interfaz::texto_ajustado(
+        crate::interfaz::dibujar_linea(
             ctx,
+            lienzo,
             &self.recursos,
             contenido,
-            tamano * self.ajustes.escala_ui(),
-            ancho,
-            alto,
-            TextLayout::center(),
-        )?;
-        let origen = Vec2::new(ANCHO as f32 / 2.0, y);
-        for desplazamiento in [
-            Vec2::new(-2.0, 0.0),
-            Vec2::new(2.0, 0.0),
-            Vec2::new(0.0, -2.0),
-            Vec2::new(0.0, 2.0),
-        ] {
-            lienzo.draw(
-                &texto,
-                DrawParam::new()
-                    .dest(origen + desplazamiento)
-                    .color(Color::from_rgb(35, 18, 48)),
-            );
-        }
-        lienzo.draw(
-            &texto,
-            DrawParam::new()
-                .dest(origen + Vec2::new(2.0, 2.0))
-                .color(Color::new(0.0, 0.0, 0.0, 0.7)),
-        );
-        lienzo.draw(&texto, DrawParam::new().dest(origen).color(color));
-        Ok(())
+            crate::interfaz::Linea {
+                pos: Vec2::new(ANCHO as f32 / 2.0, y),
+                tamano: tamano * self.ajustes.escala_ui(),
+                color,
+                alineacion: TextAlign::Middle,
+                ancho: ANCHO as f32 - 80.0,
+                alto: 72.0,
+            },
+        )
+    }
+
+    /// Los títulos de los menús entran desde arriba: desplazamiento vertical.
+    fn caida_titulo(&self) -> f32 {
+        let entrada = self.animacion_ui.entrada(self.reloj_ms, self.estado, 0);
+        -((1.0 - entrada) * 70.0).round() * 3.0
     }
 
     fn velo(&self, ctx: &mut Context, lienzo: &mut Canvas, alfa: f32) -> GameResult {
@@ -2336,9 +2417,15 @@ impl Juego {
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let escala = self.ajustes.escala_ui();
         let estilo = self.estilo_interfaz();
-        for (i, _) in opciones.iter().enumerate() {
+        // Las filas entran una tras otra por la izquierda; la elegida sobresale.
+        let centro_fila = |i: usize| {
+            let entrada = self.animacion_ui.entrada(self.reloj_ms, self.estado, i);
+            let saliente = if i == seleccion { 12.0 * escala } else { 0.0 };
+            ANCHO as f32 / 2.0 + saliente - ((1.0 - entrada) * 210.0).round() * 3.0
+        };
+        for (i, (_, habilitada)) in opciones.iter().enumerate() {
             let rect = graphics::Rect::new(
-                ANCHO as f32 / 2.0 - 180.0 * escala,
+                centro_fila(i) - 180.0 * escala,
                 y0 + i as f32 * 48.0 * escala - 21.0 * escala,
                 360.0 * escala,
                 42.0 * escala,
@@ -2353,6 +2440,20 @@ impl Juego {
                 i as f32 * 0.37,
                 elegido,
             )?;
+            if elegido {
+                let vaiven = ((tiempo * 6.0).sin() * 1.5).round() * 2.0;
+                crate::interfaz::agregar_flecha(
+                    &mut malla,
+                    Vec2::new(rect.x + (22.0 + vaiven) * escala, rect.y + rect.h / 2.0),
+                    2.0 * escala,
+                    true,
+                    if *habilitada {
+                        estilo.destacado()
+                    } else {
+                        Color::from_rgb(92, 84, 104)
+                    },
+                )?;
+            }
         }
         lienzo.draw(&Mesh::from_data(ctx, malla.build()), DrawParam::new());
         for (i, (etiqueta, habilitada)) in opciones.iter().enumerate() {
@@ -2361,26 +2462,20 @@ impl Juego {
             } else {
                 Color::new(1.0, 1.0, 1.0, 0.4)
             };
-            let ancho_texto = 360.0 * escala - 32.0 * escala;
-            let alto_texto = 42.0 * escala - 8.0 * escala;
-            let texto = crate::interfaz::texto_ajustado(
+            crate::interfaz::dibujar_linea(
                 ctx,
+                lienzo,
                 &self.recursos,
                 etiqueta.clone(),
-                22.0 * escala,
-                ancho_texto,
-                alto_texto,
-                TextLayout::center(),
+                crate::interfaz::Linea {
+                    pos: Vec2::new(centro_fila(i), y0 + i as f32 * 48.0 * escala),
+                    tamano: 23.0 * escala,
+                    color,
+                    alineacion: TextAlign::Middle,
+                    ancho: 296.0 * escala,
+                    alto: 34.0 * escala,
+                },
             )?;
-            lienzo.draw(
-                &texto,
-                DrawParam::new()
-                    .dest(Vec2::new(
-                        ANCHO as f32 / 2.0,
-                        y0 + i as f32 * 48.0 * escala,
-                    ))
-                    .color(color),
-            );
         }
         Ok(())
     }
@@ -2459,23 +2554,14 @@ impl Juego {
 
         let tiempo = (self.reloj_ms / 1000.0) as f32;
         let flotacion = (tiempo * 1.6).sin() * 4.0;
-        let mut marco = MeshBuilder::new();
-        crate::interfaz::agregar_panel_plataforma(
-            &mut marco,
-            graphics::Rect::new(190.0, 46.0, 420.0, 124.0),
-            self.estilo_interfaz().relleno(false),
-            &self.estilo_interfaz(),
-            tiempo,
-            0.0,
-            true,
-        )?;
-        interfaz.draw(&Mesh::from_data(ctx, marco.build()), DrawParam::new());
+        let caida = self.caida_titulo();
         self.texto_centrado(
             ctx,
             interfaz,
             "Bazio",
-            62.0,
-            80.0 + flotacion,
+            68.0,
+            // A media altura entre el borde de la pantalla y las opciones.
+            102.0 + flotacion + caida,
             Color::from_rgb(255, 230, 255),
         )?;
 
@@ -2631,6 +2717,7 @@ impl EventHandler<GameError> for Juego {
                         &self.recursos,
                         (self.reloj_ms / 1000.0) as f32,
                         &self.estilo_interfaz(),
+                        self.animacion_ui.entrada(self.reloj_ms, self.estado, 0),
                     )?
             },
             EstadoJuego::IntroInfinito => {
@@ -2651,7 +2738,7 @@ impl EventHandler<GameError> for Juego {
                 self.dibujar_partida(ctx, &mut escena)?;
                 self.velo(ctx, &mut escena, 0.6)?;
                 let color = self.estilo_interfaz().destacado();
-                self.texto_centrado(ctx, &mut interfaz, "PAUSA", 56.0, 150.0, color)?;
+                self.texto_centrado(ctx, &mut interfaz, "PAUSA", 56.0, 150.0 + self.caida_titulo(), color)?;
                 let opciones: Vec<(String, bool)> =
                     ["Continuar", "Ajustes", "Menú principal", "Salir"]
                         .iter()

@@ -1,3 +1,6 @@
+//! funciones para la localización del juego (traducción de textos).
+//! 
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,10 @@ pub fn traducir(contenido: &str) -> String {
         "Salir" => "Exit".to_string(),
         "A/D o flechas: mover · ESPACIO: saltar (doble salto) · SHIFT: dash · S: agacharse" =>
             "A/D or arrows: move · SPACE: jump (double jump) · SHIFT: dash · S: crouch".to_string(),
+        "LO EXTRAÑO" => "THE STRANGE".to_string(),
+        "EL CANSANCIO" => "THE EXHAUSTION".to_string(),
+        "EL DESPERTAR" => "THE AWAKENING".to_string(),
+        "¡NUEVO RÉCORD!" => "NEW RECORD!".to_string(),
         "PAUSA" => "PAUSE".to_string(),
         "Continuar" => "Continue".to_string(),
         "Menú principal" => "Main menu".to_string(),

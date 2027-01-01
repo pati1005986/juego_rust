@@ -8,6 +8,7 @@
 //! * `--semilla S` semilla fija: los niveles generados son reproducibles.
 
 mod alcance;
+mod animacion_ui;
 mod assets;
 mod ajustes;
 #[allow(dead_code)]

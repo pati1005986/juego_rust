@@ -36,6 +36,17 @@ impl Tramo {
         }
     }
 
+    /// Título del cartel con el que se presenta, si `nivel` es donde empieza.
+    pub fn titulo_al_entrar(nivel: u32, infinito: bool) -> Option<&'static str> {
+        match nivel {
+            _ if infinito => None,
+            10 => Some("LO EXTRAÑO"),
+            21 => Some("EL CANSANCIO"),
+            31 => Some("EL DESPERTAR"),
+            _ => None,
+        }
+    }
+
     /// Avance dentro del tramo: 0 en su primer nivel, 1 en el último.
     fn avance(self, nivel: u32) -> f32 {
         let (desde, hasta) = match self {
@@ -148,6 +159,11 @@ impl EstiloUi {
                 crate::interfaz::OPACIDAD_PANEL,
             )
         }
+    }
+
+    /// Relleno más opaco, para el HUD y el panel de ajustes.
+    pub fn relleno_hud(&self) -> Color {
+        con_alfa(self.relleno(false), crate::interfaz::OPACIDAD_PANEL_HUD)
     }
 
     pub fn texto(&self) -> Color {
@@ -340,6 +356,15 @@ mod pruebas {
         ] {
             assert_eq!(Tramo::de(nivel, false), tramo, "nivel {nivel}");
             assert_eq!(Tramo::de(nivel, true), Tramo::Infinito);
+        }
+    }
+
+    #[test]
+    fn el_titulo_aparece_justo_al_cambiar_de_tramo() {
+        for nivel in 2..=40 {
+            let cambia = Tramo::de(nivel, false) != Tramo::de(nivel - 1, false);
+            assert_eq!(Tramo::titulo_al_entrar(nivel, false).is_some(), cambia, "nivel {nivel}");
+            assert_eq!(Tramo::titulo_al_entrar(nivel, true), None);
         }
     }
 

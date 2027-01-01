@@ -1,7 +1,7 @@
 use ggez::conf::{FullscreenType, WindowMode};
 use ggez::glam::Vec2;
 use ggez::graphics::{
-    self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextAlign, TextLayout,
+    self, Canvas, Color, DrawMode, DrawParam, Mesh, MeshBuilder, TextAlign,
 };
 use ggez::{Context, GameResult};
 use crate::localizacion::{establecer_idioma, Idioma};
@@ -16,6 +16,15 @@ const CANTIDAD_OPCIONES: usize = 8;
 const Y_PRIMERA_FILA: f32 = 116.0;
 const PASO_FILA: f32 = 47.0;
 const ALTO_FILA: f32 = 39.0;
+/// Por debajo de 21, la C y la O de la fuente se confunden.
+const TAMANO_FILA: f32 = 22.0;
+// Columna de valores: fija, para que las flechas no bailen al cambiarlos.
+const X_FLECHA_IZQUIERDA: f32 = 460.0;
+const X_FLECHA_DERECHA: f32 = 672.0;
+const X_VALOR: f32 = (X_FLECHA_IZQUIERDA + X_FLECHA_DERECHA) / 2.0;
+const X_BARRA: f32 = 480.0;
+const ANCHO_BARRA: f32 = 116.0;
+const X_PORCENTAJE: f32 = 658.0;
 
 #[derive(Debug, Clone)]
 pub struct Ajustes {
@@ -282,7 +291,29 @@ impl Ajustes {
                 Idioma::Espanol => "ESPAÑOL".to_string(),
                 Idioma::Ingles => "ENGLISH".to_string(),
             },
-            _ => "VOLVER".to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// Si la opción elegida puede cambiar en esa dirección.
+    fn puede_ajustar(&self, direccion: isize) -> bool {
+        let volumen_cambia = |volumen: usize| {
+            (0..VOLUMENES.len() as isize).contains(&(volumen as isize + direccion))
+        };
+        match self.seleccion {
+            1 => volumen_cambia(self.volumen_interfaz),
+            2 => volumen_cambia(self.volumen_musica),
+            4 => self.calidad_grafica() == CalidadGrafica::Alta,
+            _ => !self.es_opcion_volver(),
+        }
+    }
+
+    /// Nivel de 0 a 1 de las opciones que se muestran como barra.
+    fn nivel_barra(&self, opcion: usize) -> Option<f32> {
+        match opcion {
+            1 => Some(self.volumen_interfaz()),
+            2 => Some(self.volumen_musica()),
+            _ => None,
         }
     }
 
@@ -294,8 +325,11 @@ impl Ajustes {
         recursos: &crate::assets::Recursos,
         tiempo: f32,
         estilo: &crate::estilo_ui::EstiloUi,
+        entrada: f32,
     ) -> GameResult {
         let escala = self.escala_ui();
+        // El panel entero sube desde debajo de la pantalla.
+        let caida = Vec2::new(0.0, ((1.0 - entrada) * 200.0).round() * 3.0);
         let mut fondo = MeshBuilder::new();
         fondo.rectangle(
             DrawMode::fill(),
@@ -308,7 +342,7 @@ impl Ajustes {
         crate::interfaz::agregar_panel_plataforma(
             &mut fondo,
             escalar_rect(graphics::Rect::new(70.0, 54.0, 660.0, 492.0), escala),
-            estilo.relleno(false),
+            estilo.relleno_hud(),
             estilo,
             tiempo,
             0.0,
@@ -335,21 +369,53 @@ impl Ajustes {
                 opcion as f32 * 0.37,
                 opcion == self.seleccion,
             )?;
+            let centro = Y_PRIMERA_FILA + ALTO_FILA / 2.0 + opcion as f32 * PASO_FILA;
+            if let Some(nivel) = self.nivel_barra(opcion) {
+                let barra = graphics::Rect::new(X_BARRA, centro - 5.0, ANCHO_BARRA, 10.0);
+                let tinta = if opcion == self.seleccion {
+                    estilo.destacado()
+                } else {
+                    estilo.listo()
+                };
+                crate::interfaz::agregar_barra(&mut fondo, escalar_rect(barra, escala), nivel, tinta)?;
+            }
+            if opcion == self.seleccion && !self.es_opcion_volver() {
+                for (x, direccion) in [(X_FLECHA_IZQUIERDA, -1), (X_FLECHA_DERECHA, 1)] {
+                    let tinta = if self.puede_ajustar(direccion) {
+                        estilo.destacado()
+                    } else {
+                        Color::from_rgb(92, 84, 104)
+                    };
+                    crate::interfaz::agregar_flecha(
+                        &mut fondo,
+                        escalar_punto(Vec2::new(x, centro), escala),
+                        2.0 * escala,
+                        direccion > 0,
+                        tinta,
+                    )?;
+                }
+            }
         }
-        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new());
+        lienzo.draw(&Mesh::from_data(ctx, fondo.build()), DrawParam::new().dest(caida));
 
-        dibujar_texto(
-            ctx,
-            lienzo,
-            recursos,
-            "AJUSTES",
-            escalar_punto(Vec2::new(400.0, 78.0), escala),
-            34.0 * escala,
-            estilo.destacado(),
-            TextAlign::Middle,
-            520.0 * escala,
-            48.0 * escala,
-        )?;
+        // Posiciones y tamaños sin escalar, como los del resto del panel.
+        let mut escribir = |contenido: &str, x, y, tamano, color, alineacion, ancho| {
+            crate::interfaz::dibujar_linea(
+                ctx,
+                lienzo,
+                recursos,
+                contenido,
+                crate::interfaz::Linea {
+                    pos: escalar_punto(Vec2::new(x, y), escala) + caida,
+                    tamano: tamano * escala,
+                    color,
+                    alineacion,
+                    ancho: ancho * escala,
+                    alto: 48.0 * escala,
+                },
+            )
+        };
+        escribir("AJUSTES", 400.0, 78.0, 34.0, estilo.destacado(), TextAlign::Middle, 520.0)?;
         let etiquetas = [
             "RESOLUCIÓN",
             "VOLUMEN INTERFAZ",
@@ -366,50 +432,35 @@ impl Ajustes {
             let color = if opcion == self.seleccion {
                 Color::WHITE
             } else {
-                crate::physics::mezclar(estilo.texto(), Color::BLACK, 0.18)
+                estilo.texto()
             };
-            dibujar_texto(
-                ctx,
-                lienzo,
-                recursos,
-                etiqueta,
-                escalar_punto(Vec2::new(132.0, y), escala),
-                17.0 * escala,
-                color,
-                TextAlign::Begin,
-                280.0 * escala,
-                32.0 * escala,
-            )?;
-            dibujar_texto(
-                ctx,
-                lienzo,
-                recursos,
-                &self.etiqueta_valor(opcion),
-                escalar_punto(Vec2::new(668.0, y), escala),
-                17.0 * escala,
-                if opcion == self.seleccion {
-                    estilo.destacado()
-                } else {
-                    estilo.listo()
-                },
-                TextAlign::End,
-                180.0 * escala,
-                32.0 * escala,
-            )?;
+            if opcion == CANTIDAD_OPCIONES - 1 {
+                // No tiene valor: se centra como un botón.
+                escribir(etiqueta, 400.0, y, TAMANO_FILA, color, TextAlign::Middle, 540.0)?;
+                continue;
+            }
+            escribir(etiqueta, 132.0, y, TAMANO_FILA, color, TextAlign::Begin, 300.0)?;
+            let color = if opcion == self.seleccion {
+                estilo.destacado()
+            } else {
+                estilo.listo()
+            };
+            let valor = self.etiqueta_valor(opcion);
+            if self.nivel_barra(opcion).is_some() {
+                escribir(&valor, X_PORCENTAJE, y, TAMANO_FILA, color, TextAlign::End, 56.0)?;
+            } else {
+                escribir(&valor, X_VALOR, y, TAMANO_FILA, color, TextAlign::Middle, 186.0)?;
+            }
         }
-        dibujar_texto(
-            ctx,
-            lienzo,
-            recursos,
+        escribir(
             "FLECHAS: NAVEGAR / CAMBIAR     ENTER: CAMBIAR     ESC: VOLVER",
-            escalar_punto(Vec2::new(400.0, 512.0), escala),
-            18.0 * escala,
-            Color::from_rgb(174, 158, 191),
+            400.0,
+            512.0,
+            21.0,
+            crate::physics::mezclar(estilo.texto(), Color::BLACK, 0.18),
             TextAlign::Middle,
-            620.0 * escala,
-            36.0 * escala,
-        )?;
-        Ok(())
+            620.0,
+        )
     }
 }
 
@@ -483,6 +534,28 @@ mod pruebas {
     }
 
     #[test]
+    fn las_flechas_coinciden_con_lo_que_se_puede_cambiar() {
+        // El idioma se omite: cambiarlo altera el de todo el programa.
+        for calidad in 0..CALIDADES.len() {
+            for volumen in [0, 5, VOLUMENES.len() - 1] {
+                for seleccion in (0..CANTIDAD_OPCIONES).filter(|s| *s != 6) {
+                    for direccion in [-1, 1] {
+                        let mut ajustes = Ajustes {
+                            calidad_grafica: calidad,
+                            volumen_interfaz: volumen,
+                            volumen_musica: volumen,
+                            seleccion,
+                            ..Ajustes::default()
+                        };
+                        let previsto = ajustes.puede_ajustar(direccion);
+                        assert_eq!(previsto, ajustes.ajustar(direccion), "opción {seleccion}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn idioma_cicla_entre_espanol_e_ingles() {
         let mut ajustes = Ajustes::default();
         ajustes.mover_seleccion(6);
@@ -499,51 +572,6 @@ mod pruebas {
         assert!(texto.contains("calidad_grafica=1"));
         assert!(texto.contains("idioma=0"));
     }
-}
-
-fn dibujar_texto(
-    ctx: &Context,
-    lienzo: &mut Canvas,
-    recursos: &crate::assets::Recursos,
-    contenido: &str,
-    posicion: Vec2,
-    tamano: f32,
-    color: Color,
-    alineacion: TextAlign,
-    ancho_maximo: f32,
-    alto_maximo: f32,
-) -> GameResult {
-    let texto = crate::interfaz::texto_ajustado(
-        ctx,
-        recursos,
-        contenido,
-        tamano,
-        ancho_maximo,
-        alto_maximo,
-        TextLayout {
-            h_align: alineacion,
-            v_align: TextAlign::Middle,
-        },
-    )?;
-    for desplazamiento in [
-        Vec2::new(-2.0, 0.0),
-        Vec2::new(2.0, 0.0),
-        Vec2::new(0.0, -2.0),
-        Vec2::new(0.0, 2.0),
-    ] {
-        lienzo.draw(
-            &texto,
-            DrawParam::new()
-                .dest(posicion + desplazamiento)
-                .color(Color::from_rgb(35, 18, 48)),
-        );
-    }
-    let sombra = DrawParam::new()
-        .dest(posicion + Vec2::new(2.0, 2.0))
-        .color(Color::from_rgba(0, 0, 0, 220));
-    lienzo.draw(&texto, sombra);
-    lienzo.draw(&texto, DrawParam::new().dest(posicion).color(color));
-    Ok(())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalidadGrafica {
