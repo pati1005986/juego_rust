@@ -13,7 +13,12 @@ const RESOLUCIONES: [(u32, u32); 4] = [(800, 600), (1024, 768), (1280, 720), (19
 const VOLUMENES: [f32; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 const ESCALAS_UI: [f32; 5] = [0.8, 0.9, 1.0, 1.1, 1.2];
 const CALIDADES: [&str; 3] = ["BAJA", "MEDIA", "ALTA"];
-const CANTIDAD_OPCIONES: usize = 7;
+const PSICODELIAS: [&str; 3] = ["NO", "SUAVE", "COMPLETA"];
+const CANTIDAD_OPCIONES: usize = 8;
+// Filas del panel (coordenadas lógicas, antes de aplicar la escala de UI).
+const Y_PRIMERA_FILA: f32 = 116.0;
+const PASO_FILA: f32 = 47.0;
+const ALTO_FILA: f32 = 39.0;
 
 #[derive(Debug, Clone)]
 pub struct Ajustes {
@@ -21,6 +26,7 @@ pub struct Ajustes {
     volumen_interfaz: usize,
     volumen_musica: usize,
     calidad_grafica: usize,
+    psicodelia: usize,
     escala_ui: usize,
     idioma: Idioma,
     seleccion: usize,
@@ -33,6 +39,7 @@ impl Default for Ajustes {
             volumen_interfaz: 8,
             volumen_musica: 8,
             calidad_grafica: 1,
+            psicodelia: 2,
             escala_ui: 2,
             idioma: Idioma::Espanol,
             seleccion: 0,
@@ -71,6 +78,7 @@ impl Ajustes {
                 "volumen_interfaz" => ajustes.volumen_interfaz = valor.min(VOLUMENES.len() - 1),
                 "volumen_musica" => ajustes.volumen_musica = valor.min(VOLUMENES.len() - 1),
                 "calidad_grafica" => ajustes.calidad_grafica = valor.min(CALIDADES.len() - 1),
+                "psicodelia" => ajustes.psicodelia = valor.min(PSICODELIAS.len() - 1),
                 "escala_ui" => ajustes.escala_ui = valor.min(ESCALAS_UI.len() - 1),
                 "idioma" => ajustes.idioma = Idioma::desde_id(valor),
                 _ => {}
@@ -82,8 +90,8 @@ impl Ajustes {
 
     pub fn guardar(&self) -> GameResult {
         let contenido = format!(
-            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\nescala_ui={}\nidioma={}\n",
-            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.escala_ui, self.idioma.id()
+            "resolucion={}\nvolumen_interfaz={}\nvolumen_musica={}\ncalidad_grafica={}\npsicodelia={}\nescala_ui={}\nidioma={}\n",
+            self.resolucion, self.volumen_interfaz, self.volumen_musica, self.calidad_grafica, self.psicodelia, self.escala_ui, self.idioma.id()
         );
         let exe = std::env::current_exe()?;
         let parent = exe.parent().ok_or_else(|| {
@@ -142,6 +150,15 @@ impl Ajustes {
         self.calidad_grafica != 0
     }
 
+    /// Fuerza de los efectos psicodélicos (0 a 1); solo con gráficos altos.
+    pub fn intensidad_psicodelia(&self) -> f32 {
+        if self.calidad_grafica() == CalidadGrafica::Alta {
+            [0.0, 0.5, 1.0][self.psicodelia]
+        } else {
+            0.0
+        }
+    }
+
     pub fn escala_dibujo_fondo(&self) -> f32 {
         match self.calidad_grafica() {
             CalidadGrafica::Baja => 0.25,
@@ -198,11 +215,17 @@ impl Ajustes {
                     .rem_euclid(CALIDADES.len() as isize)
                     as usize
             }
-            4 => {
+            // Con otra calidad no tendría efecto: la fila queda bloqueada.
+            4 if self.calidad_grafica() == CalidadGrafica::Alta => {
+                self.psicodelia = (self.psicodelia as isize + direccion)
+                    .rem_euclid(PSICODELIAS.len() as isize)
+                    as usize
+            }
+            5 => {
                 self.escala_ui = (self.escala_ui as isize + direccion)
                     .rem_euclid(ESCALAS_UI.len() as isize) as usize
             }
-            5 => {
+            6 => {
                 self.idioma = self.idioma.siguiente();
                 establecer_idioma(self.idioma);
             }
@@ -217,8 +240,9 @@ impl Ajustes {
             1 => self.volumen_interfaz,
             2 => self.volumen_musica,
             3 => self.calidad_grafica,
-            4 => self.escala_ui,
-            5 => self.idioma.id(),
+            4 => self.psicodelia,
+            5 => self.escala_ui,
+            6 => self.idioma.id(),
             _ => 0,
         }
     }
@@ -232,8 +256,12 @@ impl Ajustes {
             1 => format!("{}%", (self.volumen_interfaz() * 100.0).round() as u32),
             2 => format!("{}%", (self.volumen_musica() * 100.0).round() as u32),
             3 => CALIDADES[self.calidad_grafica].to_string(),
-            4 => format!("{}%", (self.escala_ui() * 100.0).round() as u32),
-            5 => match self.idioma {
+            4 if self.calidad_grafica() == CalidadGrafica::Alta => {
+                PSICODELIAS[self.psicodelia].to_string()
+            }
+            4 => "SOLO EN ALTA".to_string(),
+            5 => format!("{}%", (self.escala_ui() * 100.0).round() as u32),
+            6 => match self.idioma {
                 Idioma::Espanol => "ESPAÑOL".to_string(),
                 Idioma::Ingles => "ENGLISH".to_string(),
             },
@@ -272,7 +300,12 @@ impl Ajustes {
 
         for opcion in 0..CANTIDAD_OPCIONES {
             let rect = escalar_rect(
-                graphics::Rect::new(108.0, 132.0 + opcion as f32 * 54.0, 584.0, 44.0),
+                graphics::Rect::new(
+                    108.0,
+                    Y_PRIMERA_FILA + opcion as f32 * PASO_FILA,
+                    584.0,
+                    ALTO_FILA,
+                ),
                 escala,
             );
             let color = if opcion == self.seleccion {
@@ -309,13 +342,14 @@ impl Ajustes {
             "VOLUMEN INTERFAZ",
             "VOLUMEN MUSICA",
             "GRÁFICOS",
+            "PSICODELIA",
             "TAMAÑO UI",
             "IDIOMA",
             "VOLVER",
         ];
         for (opcion, etiqueta) in etiquetas.iter().enumerate() {
             // Centro vertical de la fila; los textos se anclan a sus bordes internos.
-            let y = 154.0 + opcion as f32 * 54.0;
+            let y = Y_PRIMERA_FILA + ALTO_FILA / 2.0 + opcion as f32 * PASO_FILA;
             let color = if opcion == self.seleccion {
                 Color::WHITE
             } else {
@@ -355,7 +389,7 @@ impl Ajustes {
             lienzo,
             recursos,
             "FLECHAS: NAVEGAR / CAMBIAR     ENTER: CAMBIAR     ESC: VOLVER",
-            escalar_punto(Vec2::new(400.0, 504.0), escala),
+            escalar_punto(Vec2::new(400.0, 512.0), escala),
             18.0 * escala,
             Color::from_rgb(174, 158, 191),
             TextAlign::Middle,
@@ -419,9 +453,26 @@ mod pruebas {
     }
 
     #[test]
+    fn la_psicodelia_solo_actua_con_graficos_altos() {
+        let mut ajustes = Ajustes::default();
+        ajustes.mover_seleccion(4);
+        assert_eq!(ajustes.intensidad_psicodelia(), 0.0);
+        assert!(!ajustes.ajustar(1));
+        assert_eq!(ajustes.etiqueta_valor(4), "SOLO EN ALTA");
+
+        ajustes.mover_seleccion(-1);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.intensidad_psicodelia(), 1.0);
+        ajustes.mover_seleccion(1);
+        assert!(ajustes.ajustar(1));
+        assert_eq!(ajustes.etiqueta_valor(4), "NO");
+        assert_eq!(ajustes.intensidad_psicodelia(), 0.0);
+    }
+
+    #[test]
     fn idioma_cicla_entre_espanol_e_ingles() {
         let mut ajustes = Ajustes::default();
-        ajustes.mover_seleccion(5);
+        ajustes.mover_seleccion(6);
         assert!(ajustes.ajustar(1));
         assert_eq!(ajustes.idioma, Idioma::Ingles);
         assert!(ajustes.ajustar(1));

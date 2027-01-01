@@ -17,6 +17,7 @@ use crate::eventos::EventosVisuales;
 use crate::fondo::{self, ParticulaAbstracta};
 use crate::physics::{color_desde_hue, con_alfa, Plataforma, Rectangulo};
 use crate::player::{Agarre, EntradaJugador, Jugador, Sonido};
+use crate::psicodelia::{Deformacion, Escena, Psicodelia};
 use ggez::conf::FullscreenType;
 use ggez::event::EventHandler;
 use ggez::glam::Vec2;
@@ -25,7 +26,7 @@ use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::{Context, GameError, GameResult};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use crevice::std140::AsStd140;
+use crevice::std140::{AsStd140, Vec4 as Vec4Gpu};
 
 // ---------------------------------------------------------------------------
 // Constantes
@@ -65,6 +66,8 @@ const DURACION_COMBO_MS: f64 = 2000.0;
 const VENTANA_DOBLE_TOQUE_ABAJO_MS: f64 = 350.0;
 const DURACION_CARTEL_NIVEL: i32 = 110;
 const GRACIA_ENEMIGOS_S: f32 = 1.5;
+/// Sacudida de cámara al morir, la más fuerte del juego.
+const SHAKE_GAME_OVER: f32 = 9.0;
 
 #[derive(Debug, Clone, Copy, AsStd140)]
 struct ConfigCrt {
@@ -76,10 +79,47 @@ struct ConfigCrt {
     vignette: f32,
     curva: f32,
     mascara: f32,
+    efectos: ConfigEfectos,
+}
+
+/// Parámetros de `Deformacion` agrupados en `vec4`: el derive de crevice
+/// tarda exponencialmente más en compilar con cada campo suelto.
+#[derive(Debug, Clone, Copy, AsStd140)]
+struct ConfigEfectos {
+    /// ancho, alto, tiempo, ondulación
+    ola: Vec4Gpu,
+    /// límite, tono, aberración radial, aberración del choque
+    color: Vec4Gpu,
+    /// centro x, centro y, radio, fuerza
+    choque: Vec4Gpu,
+}
+
+fn vec4_gpu(x: f32, y: f32, z: f32, w: f32) -> Vec4Gpu {
+    Vec4Gpu { x, y, z, w }
 }
 
 impl ConfigCrt {
-    fn por_calidad(calidad: CalidadGrafica) -> Self {
+    fn nueva(calidad: CalidadGrafica, d: Deformacion) -> Self {
+        let base = Self {
+            retro_ancho: 320.0,
+            retro_alto: 240.0,
+            cuantizacion: 63.0,
+            fuerza_scanlines: 0.045,
+            aberracion: 0.0006,
+            vignette: 0.18,
+            curva: 0.03,
+            mascara: 0.97,
+            efectos: ConfigEfectos {
+                ola: vec4_gpu(ANCHO as f32, ALTO as f32, d.tiempo, d.ondulacion),
+                color: vec4_gpu(d.limite, d.tono, d.aberracion_radial, d.choque_aberracion),
+                choque: vec4_gpu(
+                    d.choque_centro.x,
+                    d.choque_centro.y,
+                    d.choque_radio,
+                    d.choque_fuerza,
+                ),
+            },
+        };
         match calidad {
             CalidadGrafica::Baja => Self {
                 retro_ancho: 160.0,
@@ -90,6 +130,7 @@ impl ConfigCrt {
                 vignette: 0.0,
                 curva: 0.0,
                 mascara: 1.0,
+                ..base
             },
             CalidadGrafica::Media => Self {
                 retro_ancho: 320.0,
@@ -100,17 +141,9 @@ impl ConfigCrt {
                 vignette: 0.28,
                 curva: 0.06,
                 mascara: 0.94,
+                ..base
             },
-            CalidadGrafica::Alta => Self {
-                retro_ancho: 320.0,
-                retro_alto: 240.0,
-                cuantizacion: 63.0,
-                fuerza_scanlines: 0.045,
-                aberracion: 0.0006,
-                vignette: 0.18,
-                curva: 0.03,
-                mascara: 0.97,
-            },
+            CalidadGrafica::Alta => base,
         }
     }
 }
@@ -582,6 +615,7 @@ pub struct Juego {
     reloj_ms: f64,
     intensidad_shake: f32,
     alerta_enemigos: f32,
+    psicodelia: Psicodelia,
     gracia_enemigos: f32,
     cartel_nivel: i32,
     transicion_nivel: Option<TransicionNivel>,
@@ -672,7 +706,7 @@ impl Juego {
         let shader_crt = graphics::ShaderBuilder::new()
             .fragment_code(include_str!("../assets/shaders/crt.wgsl"))
             .build(&ctx.gfx)?;
-        let config_crt = ConfigCrt::por_calidad(ajustes.calidad_grafica());
+        let config_crt = ConfigCrt::nueva(ajustes.calidad_grafica(), Deformacion::default());
         let parametros_crt =
             graphics::ShaderParamsBuilder::new(&config_crt).build(ctx);
         let mut rng = match semilla {
@@ -723,6 +757,7 @@ impl Juego {
             reloj_ms: 0.0,
             intensidad_shake: 0.0,
             alerta_enemigos: 0.0,
+            psicodelia: Psicodelia::default(),
             gracia_enemigos: 0.0,
             cartel_nivel: 0,
             transicion_nivel: None,
@@ -780,6 +815,7 @@ impl Juego {
         self.jugador.fijar_euforico(modo_infinito);
         ajustar_dificultad_jugador(&mut self.jugador, self.nivel, modo_infinito);
         self.intensidad_shake = 0.0;
+        self.psicodelia.reiniciar();
         self.alerta_enemigos = 0.0;
         self.gracia_enemigos = GRACIA_ENEMIGOS_S;
         self.cartel_nivel = DURACION_CARTEL_NIVEL;
@@ -963,6 +999,28 @@ impl Juego {
         }
         self.combo.actualizar(self.reloj_ms);
         self.recoger_sonidos();
+        // Todo lo que sacude la cámara separa también los colores.
+        self.psicodelia
+            .golpear(self.intensidad_shake / SHAKE_GAME_OVER);
+        self.psicodelia.actualizar(DT, self.escena_psicodelica());
+    }
+
+    fn escena_psicodelica(&self) -> Escena {
+        match self.estado {
+            // Los textos de la historia se leen dentro de la escena.
+            EstadoJuego::Jugando | EstadoJuego::Pausa
+                if !self.eventos.texto_en_curso(self.reloj_ms) =>
+            {
+                Escena::Jugando {
+                    nivel: self.nivel,
+                    infinito: self.modo_infinito,
+                }
+            }
+            EstadoJuego::Transicion => Escena::Transicion,
+            EstadoJuego::GameOver => Escena::GameOver,
+            EstadoJuego::Menu | EstadoJuego::Ajustes => Escena::Menu,
+            _ => Escena::Quieta,
+        }
     }
 
     fn decaer_efectos(&mut self) {
@@ -1047,6 +1105,11 @@ impl Juego {
                         -1
                     };
                     if entidad.derrotar(direccion) {
+                        let rect = entidad.rect();
+                        self.psicodelia.lanzar_onda(
+                            Vec2::new(rect.centro_x() as f32, rect.centro_y() as f32),
+                            crate::psicodelia::LIMITE_JUGANDO * 2.0,
+                        );
                         self.combo.registrar(ahora);
                         self.intensidad_shake = self.intensidad_shake.max(5.0);
                     }
@@ -1122,7 +1185,14 @@ impl Juego {
         for entidad in &mut self.entidades {
             entidad.soltar_jugador(&mut self.jugador);
         }
-        self.intensidad_shake = 9.0;
+        self.intensidad_shake = SHAKE_GAME_OVER;
+        self.psicodelia.lanzar_onda(
+            Vec2::new(
+                (self.jugador.rect.centro_x() as f32).clamp(0.0, ANCHO as f32),
+                (self.jugador.rect.centro_y() as f32).clamp(0.0, ALTO as f32),
+            ),
+            crate::psicodelia::LIMITE_CINEMATICA,
+        );
         self.combo.reiniciar();
         self.estado = EstadoJuego::GameOver;
         self.sonidos_pendientes.push(Sonido::GameOver);
@@ -2601,7 +2671,10 @@ impl EventHandler<GameError> for Juego {
         lienzo.set_screen_coordinates(coordenadas_logicas);
         lienzo.set_sampler(graphics::Sampler::nearest_clamp());
         if self.ajustes.usar_crt() {
-            let config = ConfigCrt::por_calidad(self.ajustes.calidad_grafica());
+            let deformacion = self
+                .psicodelia
+                .deformacion(self.ajustes.intensidad_psicodelia());
+            let config = ConfigCrt::nueva(self.ajustes.calidad_grafica(), deformacion);
             self.parametros_crt.set_uniforms(ctx, &config);
             lienzo.set_shader(&self.shader_crt);
             lienzo.set_shader_params(&self.parametros_crt);

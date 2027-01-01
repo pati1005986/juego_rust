@@ -23,6 +23,7 @@ mod interfaz;
 mod localizacion;
 mod physics;
 mod player;
+mod psicodelia;
 #[allow(dead_code)]
 mod transicion;
 
